@@ -3,15 +3,13 @@ from __future__ import annotations
 
 from collections import Counter, deque
 import os
-from pathlib import Path
 import sys
 import time
 import traceback
 
-from common import (GIB, PIPES, WORK, encode, group, read, safe_child, write)
+from common import (PIPES, WORK, encode, group, read, safe_child, write)
 import jobs
 import membership
-import records
 import resources
 import spatial
 
@@ -71,6 +69,12 @@ class Queue:
         self.samples = []
         self.planned, self.partial = [], []
         self.pilot = False
+        self.quarantined = set()
+
+    def quarantine(self, marker):
+        key = marker["key"]
+        self.failures.append(key)
+        self.status[key].update(status="failed", error="CrossPipelineMismatch")
 
     def enqueue(self, job):
         if job.key in self.seen:
@@ -85,7 +89,6 @@ class Queue:
         self.ready[which].append(job)
 
     def next_job(self, available):
-        # Reserve an opportunity for spatial work even with an L1 backlog.
         # Give spatial work a continuing share while prioritizing matched fits.
         counts = Counter(v["job"].stage for v in self.active.values())
         order = ["primary", "smoothing", "other", "l2"]
@@ -164,7 +167,7 @@ class Queue:
         row = job.row
         if job.stage == "l2":
             self.busy.difference_update(p["output"] for p in job.parents)
-            if marker:
+            if marker and all((r, job.pipeline) in self.l1 for r in row["members"]):
                 self.l2[row["membership"], job.pipeline] = marker
             return
         key = group(row)
@@ -180,13 +183,14 @@ class Queue:
             self.waiting[key] -= len(row["eligible"])
             self.primary_waiting[key] -= sum(p in PIPES[:2] for p in row["eligible"])
         else:
-            if marker:
+            if marker and row["id"] in self.quarantined:
+                self.quarantine(marker)
+            elif marker:
                 self.l1[row["id"], job.pipeline] = marker
             self.waiting[key] -= 1
             self.primary_waiting[key] -= int(job.pipeline in PIPES[:2])
         if self.waiting[key] == 0:
             self.plan_l2(self.groups[key])
-
         elif self.primary_waiting[key] == 0 and self.args.through == "l2":
             self.plan_l2(self.groups[key], early=True)
             self.primary_waiting[key] = -1
@@ -194,7 +198,18 @@ class Queue:
     def plan_l2(self, rows, early=False):
         for row in rows:
             markers = [self.l1[row["id"], p] for p in row["eligible"] if (row["id"], p) in self.l1]
-            identical(markers, ("mask_sha256", "mean_func_sha256", "task_design_sha256"))
+            try:
+                identical(markers, ("mask_sha256", "mean_func_sha256", "task_design_sha256"))
+            except ValueError:
+                # A changed common input is not attributable to any one pipeline.
+                # Quarantine all variants of this run, retaining the files for review.
+                self.quarantined.add(row["id"])
+                for p in row["eligible"]:
+                    if (row["id"], p) in self.l1:
+                        self.quarantine(self.l1.pop((row["id"], p)))
+                for key, fitted in list(self.l2.items()):
+                    if any(m["marker"] in fitted["parents"] for m in markers):
+                        self.quarantine(self.l2.pop(key))
         estimates, partial = membership.sets(rows, self.l1)
         if not early:
             self.partial.extend(partial)
@@ -266,9 +281,14 @@ class Queue:
                 os.waitpid(pid, 0)
             self.telemetry(self.budget.snapshot())
             write(self.history / "status.json", self.status)
-        for est in self.planned:
-            identical([self.l2[est["membership"], p] for p in PIPES
-                       if (est["membership"], p) in self.l2], ("mask_sha256",))
+        for mid in {e["membership"] for e in self.planned}:
+            keys = [(mid, p) for p in PIPES if (mid, p) in self.l2]
+            try:
+                identical([self.l2[k] for k in keys], ("mask_sha256",))
+            except ValueError:
+                for key in keys:
+                    self.quarantine(self.l2.pop(key))
+        write(self.history / "status.json", self.status)
 
     def metrics(self):
         elapsed = time.monotonic() - self.started

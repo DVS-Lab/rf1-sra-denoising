@@ -1,14 +1,15 @@
 """Discover and freeze a session-aware inventory. No model fits or smoothing here."""
 from __future__ import annotations
 
+import gzip
 import os
 import platform
 import re
 import shutil
 import subprocess
 import sys
-import time
 import traceback
+import time
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -97,8 +98,8 @@ def prepare(row, folder, idx, roots):
         row["prepared"] = freeze(p for p in directory.rglob("*") if p.is_file())
         verify(row["source"])
         row["eligible"] = [p for p in PIPES if p in variants]
-    except (ValueError, OSError, KeyError, nibabel.filebasedimages.ImageFileError) as exc:
-        if isinstance(exc, OSError) and not isinstance(exc, FileNotFoundError):
+    except (ValueError, OSError, EOFError, KeyError, nibabel.filebasedimages.ImageFileError) as exc:
+        if isinstance(exc, OSError) and not isinstance(exc, (FileNotFoundError, gzip.BadGzipFile)):
             raise
         row["issues"].append("invalid_" + step)
         (directory / "diagnostic.txt").write_text(traceback.format_exc())
@@ -119,6 +120,10 @@ def pilot_groups(rows):
             features.update((t, attr) for attr in (r["session"], r.get("scanner_era") or "unknown",
                              r["candidate"]["status"], *r["eligible"], *r["ev"]["empty"]))
         features.add((key[2], tuple(sorted(r["task"] for r in cohort))))
+        for p in PIPES:
+            tasks = sorted(r["task"] for r in cohort if p in r["eligible"])
+            if tasks:
+                features.add((key[2], p, tuple(tasks)))
         tags[key] = features
     uncovered = set().union(*tags.values())
     selected = []
@@ -191,6 +196,8 @@ def inventory_report(rows, folder):
     for row in rows:
         if row.get("candidate", {}).get("status") == "reuse":
             counts["reuse"] += 1
+        elif row["eligible"]:
+            counts["missing_smoothing"] += 1
         for p in row["eligible"]:
             counts[f"planned_{row['task']}_{p[:2]}"] += 1
     return counts
@@ -225,7 +232,8 @@ def preflight(roots, tools, workers, fds):
     idx = spatial.index(roots)
     identity["spatial_evidence"] = {k: {"sha256": v} for k, v in idx.get("files", {}).items()}
     identity["candidate_inventory"] = candidate_inventory(idx, rows)
-    name = digest(identity)[:16]
+    # Upstream aggregate-only commits must not trigger another cohort of FEAT fits.
+    name = digest({k: v for k, v in identity.items() if k != "references"})[:16]
     folder = safe_child(WORK, name)
     if (folder / "seal.json").is_file():
         plan = load_plan(folder)
@@ -250,6 +258,7 @@ def preflight(roots, tools, workers, fds):
                     storage=storage, pilot=pilot_groups(rows))
         write(folder / "plan.json", plan)
         write(folder / "seal.json", {"sha256": digest(plan)})
+    write(folder / "last-preflight.json", {"revision": revision, "references": identity["references"]})
     write(WORK / "current.json", {"plan": name})
     records.save(folder, plan["revision"], "preflight", "passed", plan["counts"])
     report = plan["storage"]

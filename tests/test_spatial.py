@@ -206,3 +206,22 @@ def test_command_contract(run, fake_afni, baseline, monkeypatch):
         assert receipt["after"][sp.COMBINED] == 6.1
     with pytest.raises(FileExistsError):
         sp.ensure(row, candidate, fake_afni)
+
+
+def test_cache_cannot_write_through_symlink(run):
+    roots, _ = run
+    private = Path(roots["cache"])
+    private.mkdir()
+    (private / "spatial-sha256").symlink_to(roots["upstream"], target_is_directory=True)
+    with pytest.raises(ValueError, match="cache symlink"):
+        sp.index(roots)
+
+
+def test_reject_preproc_link_to_smoothed_input(run):
+    roots, row = run
+    source = Path(row["bold"])
+    existing = source.with_name("smoothToFWHM6.nii.gz")
+    source.rename(existing)
+    source.symlink_to(existing)
+    with pytest.raises(ValueError, match="already smoothed"):
+        sp.lookup(row, sp.index(roots))

@@ -8,11 +8,13 @@ import re
 import tempfile
 from pathlib import Path
 
-from common import PROJECT, WORK, TASKS, MEASURES, PIPES, current, digest, encode, git, read, write
+from common import WORK, TASKS, MEASURES, PIPES, current, digest, encode, git, read, write
 
-STAGES = {"preflight", "pilot", "full", "check", "smoothing", "l1", "l2", "tests"}
+STAGES = {"doctor", "preflight", "pilot", "full", "check", "smoothing", "l1", "l2", "tests"}
 COUNTS = {"discovered", "approved", "eligible", "participants", "visits", "failures",
-          "generated", "reuse", "passthrough", "outside_band", "l1", "l2", "p01",
+          "generated", "reuse", "passthrough", "fsl_design_checks", "fsl_l1_checks",
+          "fsl_l2_checks", "missing_smoothing", "failed_l1", "failed_l2", "failed_smoothing",
+          "dependency_error", "storage_error", "validation_error", "tool_error", "workflow_error", "outside_band", "l1", "l2", "p01",
           "all_four", "partial_doors", "single_run", "fewer_than_six", "tests_passed",
           "cpu_percent", "peak_workers", "elapsed_seconds", "peak_worker_mib",
           "review", "ineligible", "disk_gib", "worker_seconds", "jobs_per_hour"}
@@ -73,9 +75,13 @@ def filename(data):
 
 def publish():
     # Write one new tree on the remote tip. Never checkout, merge, stage or copy a raw log.
-    folder = current()
     entries = []
-    for path in sorted((folder / "records").glob("*.json")):
+    paths = list((WORK / "failures" / "records").glob("*.json"))
+    if (WORK / "current.json").exists():
+        paths.extend((current() / "records").glob("*.json"))
+    for path in sorted(paths):
+        if path.is_symlink() or path.resolve() != path or not path.is_file():
+            raise ValueError("Unsafe aggregate record path")
         data = read(path)
         validate(data)
         name = filename(data)
@@ -85,6 +91,9 @@ def publish():
         raise ValueError("No aggregate records found")
     git("fetch", "origin", "main")
     tip = git("rev-parse", "FETCH_HEAD")
+    for name, content in entries:
+        revision = json.loads(content)["revision"]
+        git("merge-base", "--is-ancestor", revision, tip)
     with tempfile.TemporaryDirectory(dir=WORK) as tmp:
         env = dict(os.environ, GIT_INDEX_FILE=str(Path(tmp) / "index"))
         git("read-tree", tip, env=env)

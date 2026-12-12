@@ -109,6 +109,8 @@ def safe_child(base, *parts):
 def lock(path):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
+    if path.is_symlink():
+        raise ValueError("Refusing symlink lock")
     with path.open("a") as handle:
         try:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -138,6 +140,7 @@ def roots():
         if not re.fullmatch(r"[/A-Za-z0-9._+-]+", str(dest)):
             raise ValueError("Unsafe FEAT output path")
     safe_child(PROJECT, "work")
+    safe_child(WORK, "verified")
     if paths["output"].is_relative_to(PROJECT):
         safe_child(PROJECT / "derivatives", paths["output"])
     if PROJECT.is_relative_to(paths["output"]):

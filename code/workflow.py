@@ -6,14 +6,14 @@ import argparse
 from collections import Counter
 from contextlib import ExitStack
 import json
-import math
+import subprocess
 import os
 from pathlib import Path
 import shutil
 import sys
 import time
 
-from common import (GIB, PROJECT, WORK, code_state, current, git, load_plan, lock,
+from common import (GIB, WORK, current, git, load_plan, lock,
                     read, roots, safe_child, single_thread, write)
 
 single_thread()
@@ -42,7 +42,7 @@ def arguments(argv):
     p.add_argument("--retry", action="append", default=[], metavar="JOB_ID",
                    help="archive and retry this failed/unmarked job only, repeatable")
     args = p.parse_args(argv)
-    if args.retry and args.command not in ("run", "pilot", "smoothing", "l1", "l2"):
+    if args.retry and args.command not in ("doctor", "run", "pilot", "smoothing", "l1", "l2"):
         p.error("--retry requires a processing command for an existing plan")
     args.through = args.command if args.command in ("smoothing", "l1", "l2") else (
         args.stage if args.command == "check" else "l2")
@@ -51,6 +51,10 @@ def arguments(argv):
 
 def status(folder):
     print("Plan", folder)
+    if (WORK / "failures/latest.json").is_file():
+        last = WORK / "failures/latest.json"
+        if not (folder / "latest.json").is_file() or last.stat().st_mtime_ns > (folder / "latest.json").stat().st_mtime_ns:
+            print("A newer invocation failed, showing the last frozen plan.", read(last))
     for name in ("latest", "progress", "limit", "latest-handoff"):
         path = folder / f"{name}.json"
         if path.exists():
@@ -84,6 +88,7 @@ def disk_guard(plan, queue):
 
 
 def run(plan, args, fds, budget):
+    from preflight import verify_plan
     import handoff
     import membership
     import scheduler
@@ -99,18 +104,17 @@ def run(plan, args, fds, budget):
         handoff.verify_integrity(queue)
         counts = handoff.report(queue, False)
         passed = bool(queue.l1) and not queue.failures
-        records.save(queue.folder, plan["revision"], "pilot", "passed" if passed else "failed", counts)
+        pilot_result = ("partial" if queue.reviews else "passed") if passed else "failed"
+        records.save(queue.folder, plan["revision"], "pilot", pilot_result, counts)
         if not passed or args.command == "pilot":
             return int(not passed or bool(queue.reviews))
         disk_guard(plan, queue)
-        if code_state() != plan["code"]:
-            raise RuntimeError("Active workflow changed during pilot")
+        verify_plan(plan, plan["roots"], plan["tools"])
         groups = {k: v for k, v in groups.items() if k not in selected}
     queue.phase(groups, False)
     if queue.retries:
         raise ValueError("Unknown or unavailable retry keys, see private prior problems.json")
     handoff.verify_integrity(queue)
-    from preflight import verify_plan
     verify_plan(plan, plan["roots"], plan["tools"])
     counts = handoff.report(queue, args.through == "l2")
     stage = "full" if full else args.command
@@ -120,6 +124,21 @@ def run(plan, args, fds, budget):
     return int(outcome != "passed")
 
 
+def record_failure(stage, exc):
+    if isinstance(exc, (ImportError, FileNotFoundError, KeyError)):
+        category = "dependency_error"
+    elif isinstance(exc, subprocess.CalledProcessError):
+        category = "tool_error"
+    elif isinstance(exc, ValueError):
+        category = "validation_error"
+    elif isinstance(exc, OSError) or "space" in str(exc).lower():
+        category = "storage_error"
+    else:
+        category = "workflow_error"
+    records.save(safe_child(WORK, "failures"), git("rev-parse", "HEAD"), stage, "failed",
+                 {"failures": 1, category: 1})
+
+
 def main(argv=None):
     os.umask(0o077)
     args = arguments(argv)
@@ -127,41 +146,52 @@ def main(argv=None):
         records.publish()
         return 0
     if args.command == "status":
+        if not (WORK / "current.json").exists():
+            print("No sealed plan yet. See the private launch log.")
+            if (WORK / "failures/latest.json").is_file():
+                print(read(WORK / "failures/latest.json"))
+            return 0
         status(current())
         return 0
     if args.command == "limit":
         write(current() / "limit.json", {"cap": None if args.jobs == "auto" else args.jobs})
         print("Updated live limit", args.jobs)
         return 0
-    import preflight
-    import resources
-
     paths = roots()
     with ExitStack() as stack:
         out = Path(paths["output"])
         fds = (stack.enter_context(lock(safe_child(WORK, "project.lock"))),
                stack.enter_context(lock(safe_child(out, ".denoising.lock"))))
-        tools = preflight.dependencies(paths)
-        budget = resources.Budget(paths, args.jobs, args.reserve_cpu, args.reserve_gib,
-                                  args.smooth_jobs, args.l2_jobs)
-        time.sleep(.15)
-        snapshot = budget.snapshot()
-        print("Dependencies", json.dumps(tools, sort_keys=True), flush=True)
-        print("Resources", json.dumps(snapshot, sort_keys=True), flush=True)
-        if args.command == "doctor":
-            return 0
-        if args.command in ("preflight", "launch"):
-            workers = max(1, min(8, snapshot["usable_cpus"] - args.reserve_cpu,
-                                  8 if args.jobs == "auto" else args.jobs,
-                                  (snapshot["available_bytes"] - budget.reserve_bytes) // GIB))
-            plan = preflight.preflight(paths, tools, workers, fds)
-            if args.command == "preflight":
+        stage = "doctor"
+        try:
+            import preflight
+            import resources
+            tools = preflight.dependencies(paths)
+            budget = resources.Budget(paths, args.jobs, args.reserve_cpu, args.reserve_gib,
+                                      args.smooth_jobs, args.l2_jobs)
+            time.sleep(.15)
+            snapshot = budget.snapshot()
+            print("Dependencies", json.dumps(tools, sort_keys=True), flush=True)
+            print("Resources", json.dumps(snapshot, sort_keys=True), flush=True)
+            if args.command == "doctor":
                 return 0
-        else:
-            plan = load_plan(current())
-            preflight.verify_plan(plan, paths, tools)
-        budget.scratch_per_worker = plan["storage"]["scratch_per_worker"]
-        return run(plan, args, fds, budget)
+            stage = "preflight"
+            if args.command in ("preflight", "launch"):
+                workers = max(1, min(8, snapshot["usable_cpus"] - args.reserve_cpu,
+                                      8 if args.jobs == "auto" else args.jobs,
+                                      (snapshot["available_bytes"] - budget.reserve_bytes) // GIB))
+                plan = preflight.preflight(paths, tools, workers, fds)
+                if args.command == "preflight":
+                    return 0
+            else:
+                plan = load_plan(current())
+                preflight.verify_plan(plan, paths, tools)
+            stage = "full" if args.command in ("run", "launch") else args.command
+            budget.scratch_per_worker = plan["storage"]["scratch_per_worker"]
+            return run(plan, args, fds, budget)
+        except Exception as exc:
+            record_failure(stage, exc)
+            raise
 
 
 if __name__ == "__main__":

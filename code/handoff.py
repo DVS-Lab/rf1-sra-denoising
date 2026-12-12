@@ -2,9 +2,10 @@
 from __future__ import annotations
 
 from collections import Counter
+import subprocess
 from pathlib import Path
 
-from common import PIPES, WORK, group, table, write, verify
+from common import PIPES, table, write, verify
 import jobs
 import membership
 import models
@@ -53,6 +54,11 @@ def report(queue, final):
     counts.update(queue.metrics())
     counts["reuse"] = counts["passthrough"] = counts["generated"] = 0
     counts["l1"], counts["l2"] = len(queue.l1), len(queue.l2)
+    counts.update("failed_" + queue.status[key]["stage"] for key in queue.failures)
+    root = Path(plan["roots"]["output"])
+    spaces = [p for p in [root / plan["id"], root / "smoothed", queue.folder] if p.is_dir()]
+    sizes = {str(p): int(subprocess.check_output(["du", "-sk", str(p)]).split()[0]) for p in spaces}
+    counts["disk_gib"] = round(sum(sizes.values()) / 2**20)
     smooth, runs, fits, rewards, all_states = [], [], [], [], []
     for key, r in rows.items():
         record = queue.smooth.get(key)
@@ -121,7 +127,7 @@ def report(queue, final):
         run_matches = [r for r in runs if r["pipeline"] in pipelines and
                        all((r["id"], p) in queue.l1 for p in pipelines)]
         table(folder / f"{scope}-L1.tsv", run_matches, RUN + PATHS)
-    summary = dict(aggregate=counts,
+    summary = dict(aggregate=counts, storage_kib=sizes,
                    problems=dict(Counter(v["error"] for v in queue.status.values() if v.get("error"))),
                    smoothing_unverified=dict(Counter(r.get("candidate", {}).get("reason", "")
                        for r in rows.values() if r.get("candidate", {}).get("status") == "missing")),

@@ -10,7 +10,7 @@ import time
 
 import models
 import spatial
-from common import PROJECT, WORK, digest, freeze, lock, read, safe_child, sha, verify, write
+from common import PROJECT, digest, freeze, lock, read, safe_child, sha, verify, write
 
 
 @dataclass

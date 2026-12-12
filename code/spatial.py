@@ -129,9 +129,11 @@ def index(roots):
     harmonized = Path(roots["sharedreward"]) / "derivatives/harmonized"
     cache = Path(roots["cache"]).resolve() / "spatial-sha256" if roots.get("cache") else None
     if cache:
-        for key in ("upstream", "sharedreward", "bids", "fmriprep", "socdoors", "trust"):
+        _require(not Path(roots["cache"]).is_symlink() and not cache.is_symlink(),
+                 "Unsafe hash cache symlink")
+        for key in ("upstream", "sharedreward", "bids", "fmriprep", "socdoors", "trust", "exclusions"):
             if roots.get(key):
-                _require(Path(roots[key]).resolve() not in cache.parents, "Unsafe hash cache root")
+                _require(not cache.is_relative_to(Path(roots[key]).resolve()), "Unsafe hash cache root")
     result = dict(root=root, harmonized=harmonized, cache=cache)
     try:
         version, plan, table = (root / name for name in ("validation.json", "plan.json", "run_results.tsv"))
@@ -160,6 +162,7 @@ def _source(row):
     _require(hit and int(hit[1]) == int(row["run"]) and
              mask == path.with_name(path.name.replace("_desc-preproc_bold.", "_desc-brain_mask.")),
              "Expected canonical non-echo fMRIPrep BOLD and its matching mask")
+    _require("smoothToFWHM" not in path.resolve().name, "Refusing an already smoothed source")
     return dict(label=stem + hit[1], input_bold=_stamp(path), input_mask=_stamp(mask))
 
 
