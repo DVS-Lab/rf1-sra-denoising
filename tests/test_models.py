@@ -78,7 +78,7 @@ def test_trust_observed_only(tmp_path):
         models.prepare_events(row, tmp_path / "bad")
 
 
-def test_ev_corruption_and_double_smoothing(tmp_path):
+def test_ev_corruption_and_invalid_duration(tmp_path):
     row, ev = events(tmp_path)
     fsf = tmp_path / "run.fsf"
     Path(ev["files"][0]).write_text("1 2 3\n")
@@ -214,11 +214,12 @@ def test_l2_mask_ancestry_design_and_output_mapping(tmp_path, monkeypatch):
     stats = child / "stats"
     stats.mkdir(parents=True)
     models.render_l2("combineddoors", inputs, out, out / "design.fsf")
-    matrix(child / "design.mat", [[1], [1]])
-    matrix(child / "design.con", [[1]])
-    matrix(child / "design.grp", [[1], [1]])
+    for directory in (out, child):
+        matrix(directory / "design.mat", [[1], [1]])
+        matrix(directory / "design.con", [[1]])
+        matrix(directory / "design.grp", [[1], [1]])
     image(child / "mask.nii.gz")
-    (stats / "dof").write_text("1\n")
+    image(stats / "tdof_t1.nii.gz", 103)
     for kind in ("cope", "varcope", "zstat"):
         image(stats / f"{kind}1.nii.gz", 0.5 if kind == "varcope" else 1)
     for prefix in ("", "var_", "tdof_"):
@@ -226,6 +227,8 @@ def test_l2_mask_ancestry_design_and_output_mapping(tmp_path, monkeypatch):
     result = models.validate_l2("combineddoors", inputs, out)
     assert result["cope_path"].endswith("cope4.feat/stats/cope1.nii.gz")
     assert result["source_cope"] == 4
+    assert result["dof_path"].endswith("stats/tdof_t1.nii.gz")
+    assert result["design_dof_path"] is None
     with pytest.raises(ValueError, match="parents"):
         models.validate_l2("combineddoors", inputs[::-1], out)
     matrix(child / "design.mat", [[1], [-1]])

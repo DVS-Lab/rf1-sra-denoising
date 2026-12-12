@@ -371,16 +371,18 @@ def _values(path, reference, mask=None):
     return values
 
 
-def _maps(directory, reference, ncon, target, exceptions=()):
+def _maps(directory, reference, ncon, target, exceptions=(), *, fixed=False):
     mask_path = directory / "mask.nii.gz"
     mask = _values(mask_path, reference) > 0
     _require(mask.any(), "empty analysis mask")
     stats = directory / "stats"
     dof_file = stats / "dof"
-    dof = float(dof_file.read_text().strip())
-    _require(math.isfinite(dof) and dof > 0, "invalid residual degrees of freedom")
+    dof = None
+    if not fixed or dof_file.is_file():
+        dof = float(dof_file.read_text().strip())
+        _require(math.isfinite(dof) and dof > 0, "invalid residual degrees of freedom")
     result = dict(mask_path=str(mask_path), mask_sha256=_hash(mask), dof=dof,
-                  dof_path=str(dof_file), design_path=str(directory / "design.mat"),
+                  dof_path=str(dof_file) if dof is not None else None, design_path=str(directory / "design.mat"),
                   contrast_path=str(directory / "design.con"), feat_directory=str(directory))
     for number in range(1, ncon + 1):
         for kind in ("cope", "varcope", "zstat"):
@@ -480,14 +482,15 @@ def validate_l2(measure, inputs, output):
     index = primary(measure)["index"]
     child = directory / f"cope{index}.feat"
     _require(list(directory.glob("cope*.feat")) == [child], "wrong GFEAT contrast mapping")
-    x = _matrix(child / "design.mat")
-    c = _matrix(child / "design.con")
-    group = _matrix(child / "design.grp")
-    _require(x.shape == group.shape == (len(inputs), 1) and c.shape == (1, 1) and
-             np.all(x == 1) and np.all(c == 1) and np.all(group == 1), "wrong fixed-effects matrices")
+    for design in (directory, child):
+        x = _matrix(design / "design.mat")
+        c = _matrix(design / "design.con")
+        group = _matrix(design / "design.grp")
+        _require(x.shape == group.shape == (len(inputs), 1) and c.shape == (1, 1) and
+                 np.all(x == 1) and np.all(c == 1) and np.all(group == 1), "wrong fixed-effects matrices")
     parents = [Path(p) for p in inputs]
     reference = nib.load(str(parents[0] / "mask.nii.gz"))
-    result, mask = _maps(child, reference, 1, 1)
+    result, mask = _maps(child, reference, 1, 1, fixed=True)
     intersection = np.ones(reference.shape, dtype=bool)
     for parent in parents:
         _check_identity(parent)
@@ -495,11 +498,10 @@ def validate_l2(measure, inputs, output):
     _require(np.array_equal(mask, intersection), "unexpected L2 mask")
     _check_stacks(child, reference, parents, index, mask)
     tdof = child / "stats/tdof_t1.nii.gz"
-    if tdof.is_file():
-        values = _values(tdof, reference, mask)[mask]
-        _require((values >= 0).all() and (values > 0).any(), "invalid L2 contrast DOF")
-        result["design_dof_path"] = result["dof_path"]
-        result["dof_path"] = str(tdof)
+    values = _values(tdof, reference, mask)[mask]
+    _require((values >= 0).all() and (values > 0).any(), "invalid L2 contrast DOF")
+    result["design_dof_path"] = result["dof_path"]
+    result["dof_path"] = str(tdof)
     result.update(rank=1, source_cope=index, lower_level_paths=[str(p) for p in parents])
     return result
 

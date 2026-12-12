@@ -256,11 +256,13 @@ def _inspect(row, roots, nvols):
     components = {}
     for c in sorted(available, key=lambda c: int(COMPONENT.fullmatch(c)[1])):
         info = components[c] = _component(metadata.get(c), names.index(c))
-        if str(info.get("Retained", True)).lower() == "false" or str(info.get("Method", "aCompCor")).lower() != "acompcor":
+        method = str(info.get("Method", "aCompCor")).lower()
+        if str(info.get("Retained", True)).lower() == "false" or method != "acompcor":
             invalid[c] = "inconsistent_component_metadata"
             tissue.pop(c, None)
         info["valid"] = c in tissue
-    audit = dict(rows=len(base), ordered_components=list(components), requested=LITERAL, available=[c for c in LITERAL if c in available],
+    audit = dict(rows=len(base), ordered_components=list(components), requested=LITERAL,
+                 available=[c for c in LITERAL if c in available],
                  valid_literal_count=sum(c in tissue for c in LITERAL), components=components,
                  fewer_than_six=sum(c in available for c in LITERAL) < 6,
                  json_status=status, invalid=invalid, fmriprep_version=row.get("fmriprep_version", "unknown"),
@@ -296,6 +298,7 @@ def prepare(row, directory, roots):
     components, status = audit["components"], audit["json_status"]
     selected, issues = _selections(components, tissue, status)
     common_hash = hashlib.sha256(base.astype("<f8").tobytes()).hexdigest()
+    meta_hash = sha(sidecar) if sidecar and Path(sidecar).is_file() else None
     directory.mkdir(parents=True, exist_ok=True)
     variants = {}
     for pipeline, extra in selected.items():
@@ -312,7 +315,7 @@ def prepare(row, directory, roots):
                     common_columns=common, common_sha256=common_hash, common_filled_zero=missing,
                     tissue_columns=extra, components={c: components[c] for c in extra if c in components},
                     variance_by_mask=_fractions(extra, components), nvols=len(matrix), matrix_sha256=sha(target),
-                    source_tsv_sha256=digest, source_json_sha256=sha(sidecar) if sidecar and Path(sidecar).is_file() else None,
+                    source_tsv_sha256=digest, source_json_sha256=meta_hash,
                     json_status=status)
         _save(Path(info["sidecar"]), (encode(info) + "\n").encode())
         variants[pipeline] = info

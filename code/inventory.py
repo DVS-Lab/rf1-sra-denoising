@@ -205,7 +205,8 @@ def _acquisitions(roots):
                             result[k]["acquisition"].append(path)
                     elif suffix.endswith(("_bold.nii.gz", "_mask.nii.gz", "_timeseries.tsv", "_timeseries.json")):
                         entry = result[k]
-                        if re.fullmatch(rf"(?:_part-mag)?_space-{SPACE}(?:_res-[0-9A-Za-z]+)?_desc-preproc_bold\.nii\.gz", suffix):
+                        pattern = rf"(?:_part-mag)?_space-{SPACE}(?:_res-[0-9A-Za-z]+)?_desc-preproc_bold\.nii\.gz"
+                        if re.fullmatch(pattern, suffix):
                             entry["bold"].append(path)
                         elif re.fullmatch(r"(?:_part-mag)?_desc-confounds_timeseries\.tsv", suffix):
                             entry["confounds"].append(path)
@@ -300,7 +301,8 @@ def discover(roots):
         elif len(raw) > 1:
             warnings.append("ambiguous_raw_bold")
         if certificate:
-            if not row["events"] or not _present(Path(row["events"])) or sha(Path(row["events"])) != certificate["events_sha256"]:
+            event = Path(row["events"])
+            if not _present(event) or sha(event) != certificate["events_sha256"]:
                 row["approved"] = False
                 issues.append("trust_certification_mismatch")
         elif task == "trust":
@@ -327,7 +329,8 @@ def discover(roots):
         row["scanner_era"], row["acquisition"] = _acquisition(files["acquisition"], eras.get(k, {}).get("software_era"))
         if s not in sessions:
             path = Path(roots["bids"]) / s / f"{s}_sessions.tsv"
-            sessions[s] = indexed(table(path, ["session_id"]), lambda r: session(r["session_id"])) if path.exists() else {}
+            sessions[s] = (indexed(table(path, ["session_id"]), lambda r: session(r["session_id"]))
+                           if path.exists() else {})
         baseline = age(roster[s].get("age"))
         visit = visits.get((s, v), sessions[s].get(v, {}))
         sex = roster[s].get("sex")

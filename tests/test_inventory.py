@@ -21,7 +21,10 @@ def put(path, value):
 def governance(root):
     """Synthetic stand-ins for the reviewed upstream clauses, without source data."""
     docs = root / "docs"
-    mark = lambda n: chr(96) + f"{n:05d}" + chr(96)
+
+    def mark(n):
+        return chr(96) + f"{n:05d}" + chr(96)
+
     put(docs / "sharedreward-source-validity.md",
         f"For {mark(41)}, **exclude Shared Reward run 1 and retain run 2**.")
     put(docs / "open-decisions.md",
@@ -178,3 +181,48 @@ def test_ambiguous_canonical_input_and_phase_only(roots):
     put(event.with_name(event.name.replace("_events", "_part-mag_events")), "onset\n1\n")
     issues = inventory.discover(roots)[0]["issues"]
     assert "missing_bold" in issues and "noncanonical_events" in issues
+
+
+def test_private_preflight_prepares_each_condition_once(roots, tmp_path):
+    """Exercise the full preflight preparation route up to the external tools."""
+    import nibabel as nib
+    import numpy as np
+    import pandas as pd
+
+    import MakeConfounds
+    from common import PIPES, verify
+    import preflight
+    import spatial
+
+    roots.update(sharedreward=str(tmp_path / "sharedreward"))
+    events = acquire(roots)
+    events.write_text("onset\tduration\ttrial_type\n1\t1\tdecision\n3\t1\twin\n5\t1\tloss\n")
+    func = Path(roots["fmriprep"]) / label(1) / "ses-01/func"
+    bold, = func.glob("*_bold.nii.gz")
+    raw, = events.parent.glob("*_bold.nii.gz")
+    mask, = func.glob("*_mask.nii.gz")
+    confounds, = func.glob("*timeseries.tsv")
+    volume_count = 36
+    image = nib.Nifti1Image(np.zeros((*spatial.SHAPE, volume_count), "u1"), spatial.AFFINE)
+    image.header.set_zooms((*image.header.get_zooms()[:3], 2.))
+    nib.save(image, bold)
+    nib.save(image, raw)
+    nib.save(nib.Nifti1Image(np.ones(spatial.SHAPE, "u1"), spatial.AFFINE), mask)
+    metadata = {f"a_comp_cor_{i:02d}": {"Mask": "WM" if i < 5 else "CSF"} for i in range(10)}
+    put(confounds.with_suffix(".json"), json.dumps(metadata))
+    fields = [*MakeConfounds.MOTION, *metadata, "white_matter", "csf"]
+    data = np.random.default_rng(5).normal(size=(volume_count, len(fields)))
+    pd.DataFrame(data, columns=fields).to_csv(confounds, sep="\t", index=False)
+    row, = preflight.scan(roots)
+    snapshot = preflight.scan(roots)
+    result = preflight.prepare(row, tmp_path.resolve() / "plan", spatial.index(roots), roots)
+    assert result["eligible"] == list(PIPES)
+    assert result["ev"]["empty"] == ["decision-missed"]
+    assert result["candidate"]["status"] == "missing"
+    assert len(result["ev"]["files"]) == 4
+    assert preflight.scan(roots) == snapshot
+    verify(result["source"])
+    verify(result["prepared"])
+    confounds.write_text("mutated upstream input")
+    with pytest.raises(ValueError, match="Changed"):
+        verify(result["source"])
