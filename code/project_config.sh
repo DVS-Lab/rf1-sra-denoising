@@ -13,7 +13,9 @@ export TOOLS_ROOT="${TOOLS_ROOT:-/ZPOOL/data/tools}"
 afni_bin="${AFNI_BIN:-$TOOLS_ROOT/anaconda/tug87422/envs/sharedreward-phase0/afni-bin}"
 if [[ -d "$afni_bin" ]]; then export PATH="$afni_bin:$PATH"; fi
 if [[ -z "${DEN_PYTHON:-}" ]]; then
-    if [[ -x "$DEN_PROJECT/.venv/bin/python" ]]; then
+    if [[ -f "$DEN_PROJECT/work/runtime/.ready.json" && -x "$DEN_PROJECT/work/runtime/bin/python" ]]; then
+        DEN_PYTHON="$DEN_PROJECT/work/runtime/bin/python"
+    elif [[ -x "$DEN_PROJECT/.venv/bin/python" ]]; then
         DEN_PYTHON="$DEN_PROJECT/.venv/bin/python"
     elif [[ -x "$TOOLS_ROOT/anaconda/tug87422/envs/tedana-26.0.3/bin/python" ]]; then
         DEN_PYTHON="$TOOLS_ROOT/anaconda/tug87422/envs/tedana-26.0.3/bin/python"

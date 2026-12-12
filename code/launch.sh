@@ -10,6 +10,10 @@ if [[ "${1:-}" == run ]]; then
     command=run
     shift
 fi
+# Keep FSL's PATH intact. The foreground and detached commands must agree.
+DEN_PYTHON="$("$DEN_PYTHON" code/prepare_runtime.py)"
+export DEN_PYTHON
+printf 'RF1 Python %s\n' "$DEN_PYTHON"
 bash code/run_logged.sh doctor "$@"
 stamp="$(date -u +%Y%m%dT%H%M%SZ)-$$"
 log="work/$stamp.log"

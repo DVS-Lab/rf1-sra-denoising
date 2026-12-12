@@ -54,14 +54,38 @@ Linux must provide `nohup`, `setsid`, `flock`, `du`, Bash and Git.
 
 The defaults follow the upstream Linux2 and Shared Reward launchers.
 The Python interpreter preference is an explicit `DEN_PYTHON`, then the
-project virtual environment, then the upstream audit interpreter if
+verified local `work/runtime`, then `.venv`, then the upstream audit interpreter if
 installed, then `python3`. Only Python packages are used from the existing
 environment. No ICA pipeline is invoked. Set `AFNI_BIN` to override the
 Shared Reward AFNI directory. Preflight needs AFNI even when reuse seems
 likely. An absent executable or invalid FSL setup stops launch.
 
-If the installed Python environment lacks packages, create a private one
-with a Python 3.10 or newer interpreter, then run the checks again.
+### Missing Python dependencies
+
+When a Python runtime module such as `psutil` is missing, `code/launch.sh`
+creates a private `work/runtime` virtual environment using Python 3.10+
+and `--system-site-packages`. It reuses the installed scientific libraries
+and requests binary wheels for missing dependencies. The install needs
+access to a package index or a wheel directory. To run offline, export
+`PIP_NO_INDEX=1` and set `PIP_FIND_LINKS` to a directory of compatible wheels.
+A lab mirror can be specified with `PIP_INDEX_URL`.
+
+The helper validates imports before marking the environment ready. It leaves
+the shared interpreter untouched and passes the chosen executable to both the
+foreground doctor and the detached job. No activation or PATH change is needed.
+A failed setup stops before detaching. Rerun the ordinary launch after fixing
+the reported problem. Use `launch.sh run` only with an existing sealed plan.
+
+The standalone doctor and preflight commands do not install packages.
+To prepare Python before these commands, use
+
+```bash
+source code/project_config.sh
+DEN_PYTHON="$("$DEN_PYTHON" code/prepare_runtime.py)"
+export DEN_PYTHON
+```
+
+For a fully independent environment, including test dependencies, use
 
 ```bash
 python3 -m venv .venv

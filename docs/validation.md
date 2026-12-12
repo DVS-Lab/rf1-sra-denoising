@@ -9,7 +9,7 @@ real cohort.
 
 | Check | Local result | Scope |
 |---|---|---|
-| `make test` | 83 passed, shell syntax passed | Portable synthetic tests of discovery, source decisions, EVs, variants, smoothing contracts, provenance, resource limits, matching, recovery and publication |
+| `make test` | 87 passed, shell syntax passed | Portable synthetic tests of discovery, source decisions, EVs, variants, smoothing contracts, provenance, resource limits, matching, recovery and publication |
 | FSL 6.0.7.19 `feat_model` | 8 designs passed | Four tasks with optional EVs present and absent |
 | FSL 6.0.7.19 FEAT | 6 L1 fits passed | Doors, Social Doors and two runs of each partner task |
 | FSL 6.0.7.19 GFEAT | 3 fixed-effects fits passed | All three measures, including selected child geometry, input stacks and weighted estimates |
@@ -33,6 +33,16 @@ executables exercise the command interface, output parsing and lineage
 checks. They cannot establish smoothing performance. No Mac result
 establishes real cohort size, source clearance, smoothing reuse counts,
 aCompCor availability, machine capacity or successful Linux2 processing.
+
+## Runtime dependency recovery
+
+The Mac check reproduced a missing `psutil` import in a Python 3.12
+environment with the other dependencies installed. The launcher helper
+installed only `psutil` from a local wheel, then the doctor passed using
+the project interpreter with real FSL and simulated AFNI commands. A
+second invocation reused that interpreter. The base Python still lacked
+`psutil`. Linux2 will need a reachable package source on the first launch
+if its runtime is incomplete.
 
 ## Linux2 acceptance
 

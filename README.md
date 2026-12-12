@@ -22,7 +22,8 @@ visit, outlier, complete-case or previous paper filter selects this cohort.
 ## Start on Linux2
 
 Use the lab's FSL-enabled shell. For a new checkout run the block below.
-The launcher checks dependencies, detaches with `nohup` and runs preflight,
+The launcher installs missing Python dependencies in a private environment
+under `work/runtime`, checks the tools, detaches with `nohup` and runs preflight,
 pilot, full processing and validation. It prints the private log location.
 
 ```bash
