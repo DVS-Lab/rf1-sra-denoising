@@ -28,6 +28,19 @@ from common import (GIB, PROJECT, PIPES, REPOS, WORK, code_state, digest, freeze
                     load_plan, read, rid, safe_child, sha, table, verify, write)
 
 
+def numerical_threads():
+    # Inspect the actual loaded BLAS and OpenMP pools when the runtime supports it.
+    try:
+        from threadpoolctl import threadpool_info
+    except ImportError:
+        return None
+    pools = [{k: pool.get(k) for k in ("internal_api", "version", "num_threads")}
+             for pool in threadpool_info()]
+    if any((pool["num_threads"] or 0) > 1 for pool in pools):
+        raise RuntimeError("Unexpected nested BLAS or OpenMP threads")
+    return pools
+
+
 def dependencies(roots):
     if sys.version_info < (3, 10):
         raise RuntimeError("Use Python 3.10 or later")
@@ -49,7 +62,7 @@ def dependencies(roots):
         raise RuntimeError("Require local synchronous fsl_sub shell backend")
     def version(*args):
         return subprocess.check_output(args, stderr=subprocess.STDOUT, text=True).strip()
-    return dict(tools=tools, fsl=(fsl / "etc/fslversion").read_text().strip(),
+    return dict(tools=tools, numeric_pools=numerical_threads(), fsl=(fsl / "etc/fslversion").read_text().strip(),
                 afni=version("afni", "-ver").splitlines()[0],
                 fsl_sub=version("fsl_sub", "--version"), backend="shell",
                 python=platform.python_version(), numpy=np.__version__, pandas=pandas.__version__,

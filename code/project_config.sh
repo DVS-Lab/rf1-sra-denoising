@@ -17,6 +17,8 @@ if [[ -z "${DEN_PYTHON:-}" ]]; then
         DEN_PYTHON="$DEN_PROJECT/.venv/bin/python"
     elif [[ -x "$TOOLS_ROOT/anaconda/tug87422/envs/tedana-26.0.3/bin/python" ]]; then
         DEN_PYTHON="$TOOLS_ROOT/anaconda/tug87422/envs/tedana-26.0.3/bin/python"
+    elif [[ "$OSTYPE" == darwin* && -x "$HOME/anaconda3/bin/python" ]]; then
+        DEN_PYTHON="$HOME/anaconda3/bin/python"
     else
         DEN_PYTHON=python3
     fi

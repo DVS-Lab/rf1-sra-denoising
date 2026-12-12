@@ -1,5 +1,6 @@
 numpy>=1.23
 nibabel>=5
 psutil>=5.9
+threadpoolctl>=3
 pandas>=1.5
 pytest>=7

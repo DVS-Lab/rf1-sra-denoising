@@ -17,7 +17,8 @@ COUNTS = {"discovered", "approved", "eligible", "participants", "visits", "failu
           "dependency_error", "storage_error", "validation_error", "tool_error", "workflow_error", "outside_band", "l1", "l2", "p01",
           "all_four", "partial_doors", "single_run", "fewer_than_six", "tests_passed",
           "cpu_percent", "peak_workers", "elapsed_seconds", "peak_worker_mib",
-          "review", "ineligible", "disk_gib", "worker_seconds", "jobs_per_hour"}
+          "new_l1", "new_l2", "new_smoothing", "validated_existing",
+          "matched_l1_p01", "matched_l1_all_four", "review", "ineligible", "disk_gib", "worker_seconds", "jobs_per_hour"}
 COUNTS.update(f"{stage}_{name}_{p[:2]}" for stage, names in (("planned", TASKS),
               ("l1", TASKS), ("reward", MEASURES)) for name in names for p in PIPES)
 RECORD = re.compile(r"logs/records/aggregate-[0-9a-f]{16}\.json")

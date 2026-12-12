@@ -225,3 +225,29 @@ def test_publication_is_idempotent_and_preserves_checkout(tmp_path, monkeypatch)
     assert git("rev-list", "--count", "origin/main") == "2"
     assert records.RECORD.fullmatch(git("ls-tree", "-r", "--name-only", "origin/main"))
     assert not git("ls-files")
+
+
+def test_cross_pipeline_discrepancy_quarantines_only_affected_run(tmp_path, monkeypatch):
+    monkeypatch.setattr(scheduler, "WORK", tmp_path)
+    rows = [row(run="1", pipes=PIPES[:2]), row(run="2", pipes=PIPES[:2])]
+    q = scheduler.Queue(plan(tmp_path, rows), workflow.arguments(["run"]), (), None)
+    for i, r in enumerate(rows):
+        for p in r["eligible"]:
+            key = r["id"] + p
+            q.status[key] = {"status": "complete", "stage": "l1"}
+            q.l1[r["id"], p] = dict(key=key, marker=key, result=dict(
+                mask_sha256=p if i == 0 else "same", mean_func_sha256="same", task_design_sha256="same"))
+    q.plan_l2(rows)
+    assert len(q.failures) == 2
+    assert all(e["members"] == [rows[1]["id"]] for e in q.planned)
+    assert len(q.l1) == 2
+
+
+def test_live_concurrency_respects_serial_numerical_libraries(monkeypatch):
+    import sys
+    mod = SimpleNamespace(threadpool_info=lambda: [dict(internal_api="blas", num_threads=1)])
+    monkeypatch.setitem(sys.modules, "threadpoolctl", mod)
+    assert preflight.numerical_threads()[0]["num_threads"] == 1
+    mod.threadpool_info = lambda: [dict(num_threads=3)]
+    with pytest.raises(RuntimeError, match="nested"):
+        preflight.numerical_threads()

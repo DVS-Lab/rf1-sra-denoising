@@ -53,6 +53,9 @@ def report(queue, final):
     counts = Counter(plan["counts"])
     counts.update(queue.metrics())
     counts["reuse"] = counts["passthrough"] = counts["generated"] = 0
+    for meta in queue.status.values():
+        if meta["status"] == "complete":
+            counts["new_" + meta["stage"] if meta.get("fresh") else "validated_existing"] += 1
     counts["l1"], counts["l2"] = len(queue.l1), len(queue.l2)
     counts.update("failed_" + queue.status[key]["stage"] for key in queue.failures)
     root = Path(plan["roots"]["output"])
@@ -126,8 +129,13 @@ def report(queue, final):
         table(folder / f"{scope}-reward.tsv", matched, HANDOFF)
         run_matches = [r for r in runs if r["pipeline"] in pipelines and
                        all((r["id"], p) in queue.l1 for p in pipelines)]
+        counts["matched_l1_" + scope] = len(run_matches) // len(pipelines)
         table(folder / f"{scope}-L1.tsv", run_matches, RUN + PATHS)
-    summary = dict(aggregate=counts, storage_kib=sizes,
+    thread_peaks = {}
+    for metric in queue.status.values():
+        for name, peak in metric.get("threads", {}).items():
+            thread_peaks[name] = max(thread_peaks.get(name, 0), peak)
+    summary = dict(aggregate=counts, storage_kib=sizes, observed_thread_peaks=thread_peaks,
                    problems=dict(Counter(v["error"] for v in queue.status.values() if v.get("error"))),
                    smoothing_unverified=dict(Counter(r.get("candidate", {}).get("reason", "")
                        for r in rows.values() if r.get("candidate", {}).get("status") == "missing")),
