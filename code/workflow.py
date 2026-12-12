@@ -160,6 +160,7 @@ def main(argv=None):
         else:
             plan = load_plan(current())
             preflight.verify_plan(plan, paths, tools)
+        budget.scratch_per_worker = plan["storage"]["scratch_per_worker"]
         return run(plan, args, fds, budget)
 
 

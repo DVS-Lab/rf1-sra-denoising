@@ -220,6 +220,7 @@ class Budget:
         self.jobs = jobs
         self.reserve_cpu = reserve_cpu
         self.reserve_bytes = math.ceil(reserve_gib * GIB)
+        self.scratch_per_worker = 0  # set from the frozen cohort estimate after preflight
         self.limits = {"smoothing": smooth_limit, "l2": l2_limit}
         self.peaks = dict.fromkeys(STAGES, 0)
         self.logical = psutil.cpu_count() or os.cpu_count() or 1
@@ -267,6 +268,7 @@ class Budget:
                     io_stall_percent=_pressure("io"), memory_stall_percent=_pressure("memory"),
                     other_imaging=_other_imaging(), rss_budget=self.estimates(),
                     peak_tree_bytes=self.peaks.copy(),
+                    scratch_per_worker=self.scratch_per_worker,
                     reserve_cpu=self.reserve_cpu, reserve_bytes=self.reserve_bytes)
 
     def capacity(self, snapshot, running, pilot, override):
@@ -292,6 +294,11 @@ class Budget:
             return dict.fromkeys(STAGES, 0)
         if wait >= 10 or io >= 5 or memory >= 1 or swapping or (s["busiest_disk_percent"] or 0) >= 95:
             target = min(target, max(1, cpus // 2))
+        if self.scratch_per_worker:
+            # Reserve an entire peak per active or newly starting worker. Do not
+            # rely on the filesystem reporting transient writes immediately.
+            headroom = max(0, s["disk"]["scratch"]["free"] - GIB)
+            target = min(target, headroom // self.scratch_per_worker)
         costs = self.estimates()
         for stage, rss in running:
             costs[stage] = max(costs[stage], math.ceil(rss * 1.25))

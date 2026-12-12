@@ -150,3 +150,17 @@ def test_complete_process_tree_and_private_names(monkeypatch):
     monkeypatch.setattr(rs.psutil, "Process", lambda _: proc)
     monkeypatch.setattr(rs, "_tree", lambda p: [p, Fake("film_gls", 1), Fake("film_gls", 3)])
     assert rs.sample(100) == dict(rss=6 * GIB, processes=3, threads={"other": 1, "film_gls": 3})
+
+
+def test_shared_scratch_reservation_and_recovery():
+    b = budget()
+    b.scratch_per_worker = 3 * GIB
+    s = snapshot()
+    s["disk"]["scratch"]["free"] = 10 * GIB  # three peaks and the 1 GiB reserve
+    assert b.capacity(s, [], False, None) == dict.fromkeys(rs.STAGES, 3)
+    active = [("smoothing", 0), ("l1", 0)]
+    assert b.capacity(s, active, False, None) == dict.fromkeys(rs.STAGES, 1)
+    s["disk"]["scratch"]["free"] -= 1
+    assert not any(b.capacity(s, active, False, None).values())
+    s["disk"]["scratch"]["free"] = 31 * GIB
+    assert b.capacity(s, active, False, None)["l1"] == 8

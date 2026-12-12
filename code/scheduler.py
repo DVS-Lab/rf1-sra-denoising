@@ -64,7 +64,7 @@ class Queue:
         self.active, self.status = {}, {}
         self.smooth, self.l1, self.l2 = {}, {}, {}
         self.ready = {key: deque() for key in ("smoothing", "primary", "other", "l2")}
-        self.waiting, self.busy = {}, set()
+        self.waiting, self.primary_waiting, self.busy = {}, {}, set()
         self.failures, self.reviews, self.seen = [], [], set()
         self.retries = set(args.retry)
         self.done = self.peak = self.peak_workers = self.worker_seconds = 0
@@ -178,23 +178,35 @@ class Queue:
                     self.enqueue(jobs.l1_job(self.plan, row, p, marker))
                 return
             self.waiting[key] -= len(row["eligible"])
+            self.primary_waiting[key] -= sum(p in PIPES[:2] for p in row["eligible"])
         else:
             if marker:
                 self.l1[row["id"], job.pipeline] = marker
             self.waiting[key] -= 1
+            self.primary_waiting[key] -= int(job.pipeline in PIPES[:2])
         if self.waiting[key] == 0:
             self.plan_l2(self.groups[key])
 
-    def plan_l2(self, rows):
+        elif self.primary_waiting[key] == 0 and self.args.through == "l2":
+            self.plan_l2(self.groups[key], early=True)
+            self.primary_waiting[key] = -1
+
+    def plan_l2(self, rows, early=False):
         for row in rows:
             markers = [self.l1[row["id"], p] for p in row["eligible"] if (row["id"], p) in self.l1]
             identical(markers, ("mask_sha256", "mean_func_sha256", "task_design_sha256"))
         estimates, partial = membership.sets(rows, self.l1)
-        self.partial.extend(partial)
+        if not early:
+            self.partial.extend(partial)
         for est in estimates:
-            self.planned.append(est)
+            if not early:
+                self.planned.append(est)
+            elif est["pipeline"] not in PIPES[:2]:
+                continue
             if self.args.through == "l2" and est["analysis_level"] == "L2":
-                self.enqueue(jobs.l2_job(self.plan, est, self.l1))
+                job = jobs.l2_job(self.plan, est, self.l1)
+                if job.key not in self.seen:
+                    self.enqueue(job)
 
     def telemetry(self, snapshot):
         elapsed = time.monotonic() - self.started
@@ -213,6 +225,7 @@ class Queue:
         self.pilot, self.groups = pilot, groups
         for k, rows in groups.items():
             self.waiting[k] = sum(len(r["eligible"]) for r in rows)
+            self.primary_waiting[k] = sum(p in PIPES[:2] for r in rows for p in r["eligible"])
             for row in rows:
                 self.enqueue(jobs.smooth_job(self.plan, row))
         next_log = next_poll = next_sample = 0

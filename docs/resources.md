@@ -55,7 +55,10 @@ provides no evidence that a real fit uses zero memory.
   ≥5%, full memory pressure ≥1% or a device busy ≥95%. Defer new starts for
   swap traffic ≥1 MiB/s, I/O wait ≥25%, full I/O pressure ≥15%, full memory
   pressure ≥5% or less than 1 GiB free in either location. This last safeguard
-  complements the preflight estimate for the entire cohort.
+  complements the preflight estimate for the entire cohort. After preflight,
+  reserve the largest estimated scratch footprint (five uncompressed float
+  BOLD series) per active or starting worker, plus 1 GiB of free space.
+  Slots become available again as scratch pressure eases.
 * Treat throughput and CPU utilization as observed results. Check the pilot
   and full logs on Linux2 before interpreting available capacity. The live cap
   can be lowered and later raised up to the launch ceiling without refitting
