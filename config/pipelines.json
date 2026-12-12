@@ -1,0 +1,9 @@
+{
+  "P0-noacompcor": {"tissue": []},
+  "P1-acompcor6": {"tissue": [
+    "a_comp_cor_00", "a_comp_cor_01", "a_comp_cor_02",
+    "a_comp_cor_03", "a_comp_cor_04", "a_comp_cor_05"
+  ]},
+  "P2-wmcsf": {"tissue": ["white_matter", "csf"]},
+  "P3-acompcor10": {"masks": ["WM", "CSF"], "components_per_mask": 5}
+}
