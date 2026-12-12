@@ -138,10 +138,28 @@ project. Never bypass it by emptying tables or making a new list of IDs.
 
 ## 3. Monitor and tune
 
+When the host looks idle, check the log printed by the RF1 launcher. The
+following commands use the most recently modified RF1 launch log from this
+checkout. If you have the path printed at launch, use it for `log`.
+
 ```bash
 bash code/run_logged.sh status
-tail -n 15 "$(ls -t work/*.log | head -1)"
+log=$(ls -t work/*.log | head -1)
+grep -E '^(Resources |Preparing |Audited |Using verified frozen plan |Frozen plan |\{"active":|\{"counts":|Traceback )' "$log" | tail -4
 ```
+
+| Most recent entry in this launch | What it tells you |
+|---|---|
+| `Resources` | The detached process finished its dependency check. Its initial directory scan and input fingerprints run serially. The next progress message can take time. |
+| `Preparing` or `Audited` | Up to eight threads audit the inputs. The log reports every hundred runs in input order. |
+| `"pilot":true` in a resource sample | The pilot admits at most eight workers while measuring representative jobs. Full processing follows a successful pilot and its storage and provenance checks. |
+| `"pilot":false` in a resource sample | Compare `active`, `ready` and `completed` across consecutive samples. With a persistent backlog, inspect the live cap in `status`, usable CPUs, available RAM, per-stage RSS budgets, scratch headroom, swap traffic and I/O pressure. |
+| A result record or `Traceback` | Check its stage and result or inspect the exception locally. A previous invocation's failure can still appear in `status` during a new preflight. |
+
+An `auto` launch already expands after the pilot. A numeric live cap can
+release slots previously held by a lower cap, up to the launch ceiling.
+Host-wide `top` includes other projects. Swap traffic over the sampling
+interval is the measurement that affects admission.
 
 After preflight, locate the frozen plan and follow resource telemetry.
 
