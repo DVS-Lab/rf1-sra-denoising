@@ -1,1 +1,66 @@
-# rf1-sra-denoising
+# RF1-SRA reward activation
+
+Produce matched participant-session reward estimates under four nuisance
+models. The production command discovers all four acquired tasks across
+visits, checks source decisions, prepares events and confounds, verifies or
+generates one AFNI target-6 image per run, then fits activation models in FSL.
+A representative pilot gates the full queue. The workflow ends with technical
+validation and private handoff tables.
+
+| Reward measure | Source L1 contrasts | Within a visit and pipeline |
+|---|---|---|
+| Combined Doors | Doors and Social Doors COPE 4, win minus loss | Both tasks required for the fixed-effects mean |
+| Shared Reward | COPE 10, reward minus punishment | Fixed effects across runs or labeled L1 passthrough |
+| Trust | COPE 10, reciprocation minus defection | Fixed effects across runs or labeled L1 passthrough |
+
+**P0 vs P1 is the primary comparison.** P0 has only the common nuisance
+columns. P1 adds the literal first six aCompCor columns. P2 adds mean WM
+and CSF. P3 uses five valid components from each anatomical decomposition.
+Missing tissue columns affect only the variants that require them. No age,
+visit, outlier, complete-case or previous paper filter selects this cohort.
+
+## Start on Linux2
+
+Use the lab's FSL-enabled shell. For a new checkout run the block below.
+The launcher checks dependencies, detaches with `nohup` and runs preflight,
+pilot, full processing and validation. It prints the private log location.
+
+```bash
+cd /ZPOOL/data/projects &&
+git clone https://github.com/DVS-Lab/rf1-sra-denoising.git &&
+cd rf1-sra-denoising &&
+bash code/launch.sh --jobs auto
+```
+
+For an existing checkout, use [the Linux2 runbook](docs/linux2-runbook.md)
+for fast-forward updates, environment settings, standalone preflight, limits,
+recovery and aggregate publication. Never update an active checkout.
+
+```bash
+bash code/run_logged.sh status
+```
+
+## Outputs
+
+`work/current.json` identifies the frozen plan. Open its
+`latest-handoff.json` to locate the checked output directory and verify
+completion. Use **`p01-reward.tsv`** for primary paired availability.
+`reward.tsv` contains all unique fits and passthroughs, including different
+subsets of one visit. Use the scope and membership fields to avoid counting
+the same observations twice. Technical paths, individual records, logs and
+derivatives are private. The Git publisher accepts only aggregate JSON.
+
+## Methods and validation
+
+- [Scientific motivation and boundaries](docs/scientific-motivation.md)
+- [Discovery, governance, age and QC](docs/inventory.md)
+- [AFNI lineage, measurement and exceptions](docs/smoothing-specification.md)
+- [Historical confounds and current selection](docs/confound-specification.md)
+- [Source revisions and model checks](docs/source-model-audit.md) and [60-contrast crosswalk](docs/contrast-crosswalk.tsv)
+- [Queue and resource policy](docs/resources.md) and [entry points](code/README.md)
+- [Local validation and remaining Linux2 checks](docs/validation.md)
+
+Use Python 3.10+ and `requirements.txt`. Run `make test` for portable synthetic
+tests and shell syntax checks, then `make privacy` to inspect the Git index.
+Optional synthetic FSL checks are separate. No group inference, ROI analysis,
+sequential denoising, new preprocessing pipeline or external replication is run.

@@ -1,0 +1,267 @@
+# Linux2 runbook
+
+Run from an FSL-enabled Bash shell on Linux2 with read access to the lab
+projects and private write access to this checkout and scratch. Keep all
+terminal output and work directories on Linux2. No subject list or edits to
+the task repositories are needed.
+
+## 1. Start a new production run
+
+Use this block when no job is running from this checkout. It handles both a
+first clone and a clean fast-forward. The explicit lock during the update
+guards against pulling code out from under a running coordinator.
+
+```bash
+(
+  set -e
+  umask 077
+  cd /ZPOOL/data/projects
+  repo=rf1-sra-denoising
+  if [[ -d "$repo/.git" ]]; then
+    cd "$repo"
+    mkdir -p work
+    flock -n work/project.lock git pull --ff-only origin main
+  else
+    git clone https://github.com/DVS-Lab/rf1-sra-denoising.git
+    cd "$repo"
+  fi
+  bash code/launch.sh --jobs auto
+)
+```
+
+The launcher sources `code/project_config.sh`, checks dependencies and
+resources in the foreground, then starts a detached `nohup setsid -w`
+process. It prints a PID and unique private log. A successful return from
+the shell confirms submission only. The detached command runs preflight,
+the representative pilot, the full queue and final checks in order. It
+needs no confirmation between successful stages.
+
+For subsequent commands use the checkout root.
+
+```bash
+cd /ZPOOL/data/projects/rf1-sra-denoising
+source code/project_config.sh
+```
+
+## 2. Verify the environment or stop after preflight
+
+The launcher honors the existing FSL environment. `FSLDIR` must identify the
+installation supplying FEAT, FILM, FLAMEO, `feat_model`, `fsl_sub`, FSL
+utilities and the identity matrix. Use the established local shell backend.
+The doctor checks `fsl_sub --show_config`. An external queue would make the
+local resource limits, inherited locks and completion checks unreliable.
+Linux must provide `nohup`, `setsid`, `flock`, `du`, Bash and Git.
+
+The defaults follow the upstream Linux2 and Shared Reward launchers.
+The Python interpreter preference is an explicit `DEN_PYTHON`, then the
+project virtual environment, then the upstream audit interpreter if
+installed, then `python3`. Only Python packages are used from the existing
+environment. No ICA pipeline is invoked. Set `AFNI_BIN` to override the
+Shared Reward AFNI directory. Preflight needs AFNI even when reuse seems
+likely. An absent executable or invalid FSL setup stops launch.
+
+If the installed Python environment lacks packages, create a private one
+with a Python 3.10 or newer interpreter, then run the checks again.
+
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+export DEN_PYTHON="$PWD/.venv/bin/python"
+```
+
+For an inspection-only pass, use the next two commands **instead of** the
+production launch. The dry run creates only private preparation files,
+metadata caches and design previews. It does not fit a GLM or blur a scan.
+The initial source/output SHA-256 checks can take time.
+
+```bash
+bash code/run_logged.sh doctor
+bash code/run_logged.sh preflight --jobs auto
+```
+
+The CLI prints the plan directory. Review its `inventory.tsv`,
+`preparation-issues.json`, `confound-audit.json`, `estimate.json` and
+`preview/`. For missing smoothing, design previews use a reserved input
+name only for `feat_model`. The real FSF is rendered with a verified image
+after smoothing. Never submit a preview FSF.
+
+When ready, `bash code/launch.sh run --jobs auto` uses that frozen plan.
+The regular launch performs these same gates automatically. Do not launch
+a second worker pool while a process is active.
+
+### Read-only inputs and private locations
+
+| Variable | Default |
+|---|---|
+| `RF1_SRA_UPSTREAM_ROOT` | `/ZPOOL/data/projects/rf1-sra-linux2` |
+| `BIDS_ROOT`, `FMRIPREP_ROOT` | `bids` and `derivatives/fmriprep` under upstream |
+| `SOCDOORS_ROOT` | `/ZPOOL/data/projects/rf1-sra-socdoors` |
+| `SHAREDREWARD_ROOT` | `/ZPOOL/data/projects/rf1-sra-sharedreward` |
+| `TRUST_ROOT` | `/ZPOOL/data/projects/rf1-sra-trust` |
+| `SOURCE_EXCLUSIONS_ROOT` | `/ZPOOL/data/sourcedata/sourcedata/rf1-sra-exclusions` |
+| `TOOLS_ROOT` | `/ZPOOL/data/tools` |
+| `SCRATCH_ROOT` | `/ZPOOL/data/scratch` |
+| `DEN_OUTPUT_ROOT` | `derivatives` inside this checkout |
+
+Set overrides before sourcing configuration or launching. Use absolute
+paths without spaces. Keep source roots separate from the checkout's work
+area, scratch subdirectory and derivative root. If additional binding
+decisions live outside the canonical QC files, set `RF1_RUN_DISPOSITIONS`.
+For independently verified visit-specific ages use `RF1_VISIT_AGES`.
+See [the inventory contract](inventory.md) for exact keys and columns.
+A changed governance contract should be reconciled with the upstream
+project. Never bypass it by emptying tables or making a new list of IDs.
+
+## 3. Monitor and tune
+
+```bash
+bash code/run_logged.sh status
+tail -n 15 "$(ls -t work/*.log | head -1)"
+```
+
+After preflight, locate the frozen plan and follow resource telemetry.
+
+```bash
+source code/project_config.sh
+plan="work/$("$DEN_PYTHON" -c 'import json; print(json.load(open("work/current.json"))["plan"])')"
+cat "$plan/estimate.json"
+tail -f "$(ls -t "$plan"/runs/*/resources.jsonl | head -1)"
+```
+
+Stop `tail` with Ctrl-C. The detached coordinator continues. It samples the
+process tree, resource pressure and disk space, logging approximately every
+30 seconds. The pilot covers observed tasks, visits, scanner eras, spatial
+sources, optional EVs, pipelines and complete or partial input sets. Whole
+participant-session measure groups stay together in the pilot. Its size
+depends on available combinations. A maximum of eight workers share the
+pilot budget. Inspect per-job `metrics.json` for tool thread counts and
+tree RSS. Check `pilot-storage.json` for pilot disk use and projected
+remaining bytes. The pilot stops escalation after a failed job, invalid
+design, changed input, mismatched output or inadequate space. An input
+already above 6.6 mm is held for review. A technically valid smoothed
+output outside the classic tolerance band is retained and flagged.
+
+For the full queue `--jobs auto` targets 90% of usable CPUs subject to
+RAM, scratch, other work and I/O pressure. The default reserves are two
+CPUs and 12 GiB. To choose ceilings at launch, for example, use
+`bash code/launch.sh --jobs 48 --smooth-jobs 8 --l2-jobs 8 --reserve-cpu 4 --reserve-gib 20`.
+These are example settings. Check the actual machine first. All stages
+share one budget. See [resource details](resources.md).
+
+To reduce concurrency during a run, then later remove the live cap, use
+
+```bash
+bash code/run_logged.sh limit --jobs 24
+# Later, when headroom returns
+bash code/run_logged.sh limit --jobs auto
+```
+
+The cap persists for this plan, including on resume. It cannot raise the
+original ceiling. Reductions drain existing jobs without terminating them.
+Ten minutes without any running worker or safe admission stops the run
+for investigation. Resume after addressing the resource problem.
+
+## 4. Check and recover
+
+A validated receipt binds each job to its inputs, parent markers, output
+paths and product fingerprints. The checker reads actual designs and
+images again. Valid existing work is skipped for fitting. A directory
+alone never qualifies. Output-specific locks and project locks prevent
+duplicate writers. Never remove a lock file to get around a running job.
+
+After processing stops, these commands verify existing outputs without
+fitting anything. Each command checks its prerequisites. Only the last
+is needed for a complete independent audit.
+
+```bash
+bash code/run_logged.sh check --stage smoothing
+bash code/run_logged.sh check --stage l1
+bash code/run_logged.sh check --stage l2
+```
+
+Use the resume command with the original code, environment and plan.
+
+```bash
+bash code/launch.sh run --jobs auto
+```
+
+Missing, unstarted jobs proceed. A failed or interrupted unmarked attempt
+requires explicit recovery. Inspect the latest private `problems.json`,
+the named attempt's `worker.log`, `feat.log` or AFNI logs and any partial
+outputs. Interrupted jobs may have only a `running` entry under
+`$plan/attempts/`. Confirm earlier child processes are finished. For a
+specific failed ID, copied from the **private** report, use
+
+```bash
+read -r -p "Job key from problems.json: " job
+bash code/launch.sh run --jobs auto --retry "$job"
+```
+
+Repeat the `--retry` option for multiple reviewed IDs. Only named unmarked
+partials can be moved into their sibling `archives/` directory. This
+resumes the frozen queue, including any pending jobs and eligible downstream
+fits. Other failed jobs are preserved. A changed **marked** success or
+cross-pipeline mismatch requires investigation. A retry does not replace a
+validated output. Missing or changed inputs, designs or tool versions
+require a new preflight. Fix upstream issues through the authoritative
+source process. Do not rewrite inputs from this checkout.
+
+Use the ordinary launch for a new plan. Effective input changes, workflow
+code, tools, configuration or template changes select a different plan
+directory. Log-only Git commits do not invalidate fitted results. Large
+image metadata signatures include size, inode, device, mtime and ctime.
+Small files use SHA-256. See [smoothing evidence](smoothing-specification.md)
+for the stronger source checks and their private cache. Keep the checkout,
+work trees, scratch and derivatives until the provenance and recovery
+requirements have been reviewed.
+
+## 5. Read the handoff
+
+`status` shows the latest report directory. The authoritative pointer for
+the last completed reporting pass is `$plan/latest-handoff.json`. Check its
+`complete` flag, the current launch's exit and `problems.json`. A prior
+handoff can remain while a new run is in progress or a pilot has stopped.
+A nonzero exit can accompany useful verified partial results. An ineligible
+variant or missing task stays visible in the inventory.
+
+| Private file in a run directory | Meaning |
+|---|---|
+| `run-status.tsv`, `status.json` | Every discovered key and each attempted job, including unstarted and failed states |
+| `smoothing.tsv` | Spatial receipts, QC, measured inputs and outputs |
+| `L1.tsv`, `L2.tsv` | Technical fits, provenance and design paths. All other L1 contrasts remain in the FEAT directory and product ledger |
+| `L2-plan.tsv`, `partial-doors.tsv` | Unique membership plans and missing Doors constituents |
+| `reward.tsv` | One row per validated pipeline and explicit input set, including labeled passthroughs |
+| `p01-reward.tsv`, `all_four-reward.tsv` | Complete matched participant-session reward sets for each comparison |
+| `p01-L1.tsv`, `all_four-L1.tsv` | All matched run-level L1s, including runs without a complete reward pair |
+| `summary.json`, `problems.json` | Technical counts, fit rank/DOF, scoped availability, storage, resource and failure summaries |
+
+TSVs use empty fields or JSON nulls for unavailable values. Arrays encode
+ordered constituents. `members` links to `id` in `L1.tsv` within pipeline.
+`scopes` lists `variant`, `p01` and/or `all_four`. A pipeline may contribute
+different estimates for different available sets. A single run can be a
+matched passthrough even when two usable runs remain in another scope.
+The combined Doors measure always requires both tasks. Use a matched table
+for paired work, and retain the exact constituent vectors and scaling.
+
+## 6. Publish safe aggregate records
+
+Publication is a separate, deliberate action. Run after preflight, pilot
+or completion. A failed dependency or preparation check can also create a
+restricted failure record. Do not send private logs.
+
+```bash
+bash code/run_logged.sh publish
+```
+
+The publisher validates the current plan's records and any pending launch
+failure summaries. Its schema accepts only known count and metric keys,
+a source commit, a stage and a result. It verifies the source revision
+is in the history of remote main. It creates a separate temporary Git
+index and appends only content-addressed records under `logs/records/`
+to the fetched remote tip. Identical records are skipped. A concurrent
+remote update can reject the push. Repeat the same command without forcing.
+
+Publication leaves local HEAD, staged changes and the active checkout
+unchanged. After workers stop, the next fast-forward brings in those
+records. Never stage raw logs or manifests. Use specific source paths and
+`make privacy` for development commits.
