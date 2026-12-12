@@ -156,6 +156,27 @@ grep -E '^(Resources |Preparing |Audited |Using verified frozen plan |Frozen pla
 | `"pilot":false` in a resource sample | Compare `active`, `ready` and `completed` across consecutive samples. With a persistent backlog, inspect the live cap in `status`, usable CPUs, available RAM, per-stage RSS budgets, scratch headroom, swap traffic and I/O pressure. |
 | A result record or `Traceback` | Check its stage and result or inspect the exception locally. A previous invocation's failure can still appear in `status` during a new preflight. |
 
+During a quiet preflight, run `python3 docs/preflight-activity.py` from this
+checkout. It finds the RF1 coordinator holding the project lock, reads its
+own launch log and samples its CPU time and Linux read counters for five
+seconds. It also counts successful spatial hash checks cached in this
+checkout across launches. A single run can verify several files. The first
+audit count appears after the first hundred runs return in inventory order.
+
+For a launch running older code, the same report works directly from a
+fetched Git object while the checkout stays at its launched revision.
+
+```bash
+git fetch origin main && git show FETCH_HEAD:docs/preflight-activity.py | python3 -
+```
+
+Large reads can come from checking the source BOLD, mask and smoothed BOLD
+against their SHA-256 receipts. A preflight coordinator waiting on its
+threads can accumulate reads while its main thread shows a futex wait.
+The host I/O pressure printed at launch is one observation. The fitting
+queue samples pressure again when deciding whether to start each group of
+workers.
+
 An `auto` launch already expands after the pilot. A numeric live cap can
 release slots previously held by a lower cap, up to the launch ceiling.
 Host-wide `top` includes other projects. Swap traffic over the sampling
