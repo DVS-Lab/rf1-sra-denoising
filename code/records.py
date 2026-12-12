@@ -1,0 +1,114 @@
+"""Allow only a closed numeric schema through the aggregate publication path."""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import tempfile
+from pathlib import Path
+
+from common import PROJECT, WORK, TASKS, MEASURES, PIPES, current, digest, encode, git, read, write
+
+STAGES = {"preflight", "pilot", "full", "check", "smoothing", "l1", "l2", "tests"}
+COUNTS = {"discovered", "approved", "eligible", "participants", "visits", "failures",
+          "generated", "reuse", "passthrough", "outside_band", "l1", "l2", "p01",
+          "all_four", "partial_doors", "single_run", "fewer_than_six", "tests_passed",
+          "cpu_percent", "peak_workers", "elapsed_seconds", "peak_worker_mib",
+          "review", "ineligible", "disk_gib", "worker_seconds", "jobs_per_hour"}
+COUNTS.update(f"{stage}_{name}_{p[:2]}" for stage, names in (("planned", TASKS),
+              ("l1", TASKS), ("reward", MEASURES)) for name in names for p in PIPES)
+RECORD = re.compile(r"logs/records/aggregate-[0-9a-f]{16}\.json")
+PRIVATE = re.compile(r"(?i)\b(?:sub-|Smith-SRA-)[0-9]{3,}|/User[s]/[^/\s]+/|"
+                     r"(?<![\w.])1[0-9]{4}(?![\w.])|(?<!\d)20\d\d[-/]\d\d[-/]\d\d|"
+                     r"(?i:github_pat_|ghp_)[a-zA-Z0-9_]{15,}")
+
+
+def validate(data):
+    if type(data) is not dict or set(data) != {"revision", "stage", "result", "counts"}:
+        raise ValueError("Unknown aggregate fields")
+    if (not re.fullmatch(r"[0-9a-f]{40}", data["revision"]) or data["stage"] not in STAGES
+            or data["result"] not in ("passed", "failed", "partial")):
+        raise ValueError("Invalid aggregate metadata")
+    counts = data["counts"]
+    if not isinstance(counts, dict) or not counts or set(counts) - COUNTS:
+        raise ValueError("Unapproved category")
+    if any(type(n) is not int or not 0 <= n <= 10**10 for n in counts.values()):
+        raise ValueError("Only nonnegative integer aggregates allowed")
+
+
+def save(folder, revision, stage, result, counts):
+    data = dict(revision=revision, stage=stage, result=result, counts=dict(counts))
+    validate(data)
+    write(folder / "records" / (digest(data)[:16] + ".json"), data)
+    write(folder / "latest.json", data)
+    print(encode(data), flush=True)
+
+
+def inspect_file(name, content):
+    if RECORD.fullmatch(name):
+        data = json.loads(content)
+        validate(data)
+        if name != filename(data) or content.strip() != encode(data):
+            raise ValueError(f"Noncanonical aggregate {name}")
+    elif (not re.fullmatch(r"(?:README\.md|templates/LICENSE|LICENSE|Makefile|requirements\.txt|\.gitignore|"
+                           r"(?:code|tests|docs|config|templates)/[\w./-]+"
+                           r"(?:\.md|\.py|\.sh|\.fsf|\.json|/LICENSE)|docs/contrast-crosswalk\.tsv)", name)
+          or PRIVATE.search(name + "\n" + content) or "\x00" in content):
+        raise ValueError(f"Potential private or unapproved material in {name}")
+
+
+def check():
+    names = git("ls-files", "-z").split("\0")
+    for name in filter(None, names):
+        if git("ls-files", "-s", "--", name).startswith("120000"):
+            raise ValueError("Symlinks may not be staged")
+        inspect_file(name, git("show", ":" + name))
+    print("Checked tracked and staged blobs, including all aggregate records.")
+
+
+def filename(data):
+    return f"logs/records/aggregate-{digest(data)[:16]}.json"
+
+
+def publish():
+    # Write one new tree on the remote tip. Never checkout, merge, stage or copy a raw log.
+    folder = current()
+    entries = []
+    for path in sorted((folder / "records").glob("*.json")):
+        data = read(path)
+        validate(data)
+        name = filename(data)
+        inspect_file(name, path.read_text())
+        entries.append((name, encode(data) + "\n"))
+    if not entries:
+        raise ValueError("No aggregate records found")
+    git("fetch", "origin", "main")
+    tip = git("rev-parse", "FETCH_HEAD")
+    with tempfile.TemporaryDirectory(dir=WORK) as tmp:
+        env = dict(os.environ, GIT_INDEX_FILE=str(Path(tmp) / "index"))
+        git("read-tree", tip, env=env)
+        added = 0
+        for name, content in entries:
+            oid = git("hash-object", "-w", "--stdin", input=content)
+            existing = git("ls-tree", tip, "--", name)
+            if existing:
+                if existing.split()[2] != oid:
+                    raise ValueError("Remote aggregate collision")
+                continue
+            git("update-index", "--add", "--cacheinfo", f"100644,{oid},{name}", env=env)
+            added += 1
+        if not added:
+            print("All records already published")
+            return
+        tree = git("write-tree", env=env)
+        revision = git("commit-tree", tree, "-p", tip, "-m", f"Record {added} aggregate workflow checks")
+        git("push", "origin", revision + ":refs/heads/main")
+        print("Published", revision)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("command", choices=("check", "publish"))
+    args = parser.parse_args()
+    check() if args.command == "check" else publish()

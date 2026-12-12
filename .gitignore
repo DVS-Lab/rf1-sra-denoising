@@ -221,3 +221,23 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# No individual files or command logs in source control.
+work/
+derivatives/
+private/
+scratch/
+*.nii*
+*.feat/
+*.gfeat/
+*.1D
+*.dcm
+*.tsv
+!docs/contrast-crosswalk.tsv
+*.csv
+*.out
+.DS_Store
+logs/*
+!logs/records/
+logs/records/*
+!logs/records/aggregate-*.json
