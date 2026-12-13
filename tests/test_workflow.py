@@ -253,6 +253,8 @@ def test_p3_reuses_parent_and_requires_exact_membership(tmp_path, monkeypatch, c
     assert counts["unavailable_parent_l2"] == missing_l2
     assert len(list(p3.entries(queue.history / "unavailable-parent-L2.tsv"))) == missing_l2
     assert len(list(p3.entries(queue.history / "all_four-reward.tsv"))) == 4 * matched
+    assert read(queue.folder / "latest-handoff.json")["complete"] is bool(eligible)
+    assert read(queue.history / "summary.json")["parent_report"] == str(base.history)
     common.verify(parent_files)
     records.validate(dict(stage="p3", result="passed", revision=child["revision"], counts=counts))
 
@@ -268,6 +270,19 @@ def test_p3_rejects_broken_parent_lineage(completed_parent):
     write(job.marker, marker)
     with pytest.raises(ValueError, match="disagrees with its frozen job"):
         baseline.seed(base, base.plan["rows"])
+
+
+def test_p3_without_qualifying_runs_reports_partial(tmp_path, monkeypatch, completed_parent):
+    base = completed_parent
+    baseline = p3.ParentFits(base.folder, base.plan)
+    monkeypatch.setattr(scheduler, "WORK", tmp_path / "runner" / "work")
+    child = dict(plan(tmp_path / "runner", base.plan["rows"]), id="c" * 16, parent=baseline.lineage, pilot=[])
+    monkeypatch.setattr(preflight, "verify_plan", lambda *args: None)
+    args = workflow.arguments(["p3", "--base-plan", str(base.folder)])
+    assert workflow.run(child, args, (), base.budget, baseline) == 1
+    latest = read(scheduler.WORK / child["id"] / "latest.json")
+    assert latest["stage"] == "p3" and latest["result"] == "partial"
+    assert latest["counts"]["parent_l1"] == 9 and latest["counts"].get("new_l1", 0) == 0
 
 
 def test_p3_waits_for_both_parent_locks(completed_parent, monkeypatch):

@@ -13,7 +13,7 @@ import shutil
 import sys
 import time
 
-from common import (GIB, PIPES, WORK, current, git, load_plan, lock,
+from common import (GIB, WORK, current, git, load_plan, lock,
                     read, roots, safe_child, single_thread, write)
 
 single_thread()
@@ -109,8 +109,7 @@ def run(plan, args, fds, budget, baseline=None):
         queue.phase(pilot, True)
         handoff.verify_integrity(queue)
         counts = handoff.report(queue, False)
-        fitted = any(p == PIPES[3] for _, p in queue.l1) if baseline is not None else bool(queue.l1)
-        passed = fitted and not queue.failures
+        passed = queue.has_target_l1() and not queue.failures
         pilot_result = ("partial" if queue.reviews else "passed") if passed else "failed"
         records.save(queue.folder, plan["revision"], "p3_pilot" if baseline is not None else "pilot",
                      pilot_result, counts)
@@ -126,7 +125,10 @@ def run(plan, args, fds, budget, baseline=None):
     verify_plan(plan, plan["roots"], plan["tools"])
     counts = handoff.report(queue, args.through == "l2")
     stage = "full" if full else args.command
-    outcome = "partial" if queue.reviews or queue.failures else "passed"
+    missing_p3 = baseline is not None and not queue.has_target_l1()
+    if missing_p3:
+        print("No P3 fits qualified. See inventory.tsv and the eligibility reasons in this log.", flush=True)
+    outcome = "partial" if queue.reviews or queue.failures or missing_p3 else "passed"
     records.save(queue.folder, plan["revision"], stage, outcome, counts)
     print("Reports", queue.history, "| inspect problems.json for scoped recovery")
     return int(outcome != "passed")

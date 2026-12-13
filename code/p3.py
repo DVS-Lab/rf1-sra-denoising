@@ -5,7 +5,7 @@ import csv
 import json
 import re
 import time
-from collections import defaultdict
+from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
@@ -177,18 +177,21 @@ def prepare(baseline, paths, tools, workers, fds):
                {Path(k).name: v for k, v in parent["templates"].items()}
             or git("rev-parse", "HEAD:code/models.py") != git("rev-parse", parent["revision"] + ":code/models.py")):
         raise ValueError("Parent and P3 must use the same tools, model definitions, configuration and templates")
-    print("Checking parent cohort, source fingerprints and smoothing evidence", flush=True)
-    preflight.verify_inputs(parent, parent["roots"])
     identity = dict(roots=paths, tools=tools, code=state, parent=baseline.lineage, templates=templates,
                     **{k: parent[k] for k in ("inventory_sha256", "candidate_inventory", "spatial_evidence",
                                                "references", "pipelines")})
     name = digest(identity)[:16]
     folder = safe_child(WORK, name)
-    if (folder / "seal.json").is_file():
+    sealed = (folder / "seal.json").is_file()
+    print("Checking parent cohort, source fingerprints and smoothing evidence", flush=True)
+    # Both plans use identical source roots. Hash the source inventory once on resume.
+    inventory = preflight.scan(parent["roots"]) if sealed else None
+    preflight.verify_inputs(parent, parent["roots"], inventory)
+    if sealed:
         plan = load_plan(folder)
         if plan["parent"] != baseline.lineage:
             raise ValueError("P3 plan has a different parent handoff")
-        preflight.verify_plan(plan, paths, tools)
+        preflight.verify_plan(plan, paths, tools, inventory)
     else:
         if folder.exists():
             folder.rename(WORK / f"incomplete-{name}-{time.time_ns()}")
@@ -214,6 +217,11 @@ def prepare(baseline, paths, tools, workers, fds):
         write(folder / "plan.json", plan)
         write(folder / "seal.json", {"sha256": digest(plan)})
     write(WORK / "current.json", {"plan": name})
-    records.save(folder, plan["revision"], "p3_preflight", "passed", plan["counts"])
+    records.save(folder, plan["revision"], "p3_preflight", "passed" if plan["counts"]["eligible"] else "partial",
+                 plan["counts"])
     print("P3 eligible runs", plan["counts"]["eligible"], "| follow-up plan", name, flush=True)
+    reasons = Counter(r["nuisance"]["issues"][P3] for r in plan["rows"]
+                      if P3 in r.get("nuisance", {}).get("issues", {}))
+    if reasons:
+        print("P3 eligibility reasons", json.dumps(reasons, sort_keys=True), flush=True)
     return plan

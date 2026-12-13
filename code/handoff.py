@@ -153,9 +153,14 @@ def report(queue, final):
                    missing_inputs=dict(Counter(issue for r in rows.values() for issue in r["issues"])),
                    variant_issues=dict(Counter(f"{p}/{issue}" for r in rows.values() for p, issue in
                                        r.get("nuisance", {}).get("issues", {}).items())))
+    if "parent" in plan:
+        summary["parent_plan"] = plan["parent"]["plan"]
+        summary["parent_result"] = plan["parent"]["result"]
+        summary["parent_report"] = plan["parent"]["report"]
+        summary["requested_pipelines"] = [PIPES[3]]
     write(folder / "summary.json", summary)
     write(folder / "problems.json", {k: queue.status[k] for k in queue.failures + queue.reviews})
     if final:
-        write(queue.folder / "latest-handoff.json", dict(directory=str(folder),
-              complete=not queue.failures and not queue.reviews, plan=plan["id"]))
+        complete = not queue.failures and not queue.reviews and ("parent" not in plan or queue.has_target_l1())
+        write(queue.folder / "latest-handoff.json", dict(directory=str(folder), complete=complete, plan=plan["id"]))
     return counts

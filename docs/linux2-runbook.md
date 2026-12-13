@@ -82,7 +82,8 @@ components, records per-run eligibility and fits only P3 L1s and P3 fixed
 effects. The pilot measures P3 resource use before the queue expands. The
 automatic budget uses CPU, available RAM, scratch space and I/O pressure.
 The parent checkout and derivative directories supply inputs throughout
-the follow-up.
+the follow-up. The log reports P3 eligibility reasons. Zero qualifying P3
+runs produce a partial result and an incomplete handoff flag.
 
 The sibling's `work/current.json` and `latest-handoff.json` point to the
 combined handoff. `all_four-L1.tsv` and `all_four-reward.tsv` require the

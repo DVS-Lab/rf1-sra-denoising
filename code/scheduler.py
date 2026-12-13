@@ -80,6 +80,11 @@ class Queue:
         self.failures.append(key)
         self.status[key].update(status="failed", error="CrossPipelineMismatch")
 
+    def has_target_l1(self):
+        if self.baseline is None:
+            return bool(self.l1)
+        return any(p == PIPES[3] for _, p in self.l1)
+
     def enqueue(self, job):
         if self.baseline is not None and (job.stage not in ("l1", "l2") or job.pipeline != PIPES[3]):
             raise ValueError("Only P3 FEAT jobs may enter the follow-up queue")
