@@ -173,6 +173,42 @@ measurements. They show activity between checkpoints. A quiet sample
 leaves progress undetermined. FSL counts group processes by their
 visible parentage at the end of the sample.
 
+### Optional read-ahead for the original Linux2 coordinators
+
+During the original P0–P2 final checks or P3 input verification, use
+this from any directory. It runs in the foreground. Interrupting the
+helper leaves the two detached coordinators alone. Fetching the helper
+does not update either working tree.
+
+```bash
+(
+  set -eo pipefail
+  umask 077
+  base=/ZPOOL/data/projects/rf1-sra-denoising
+  source "$base/code/project_config.sh"
+  git -C "$base" fetch -q origin main
+  plan=$("$DEN_PYTHON" -c 'import json,sys; print(json.load(open(sys.argv[1]))["plan"])' "$base/work/current.json")
+  git -C "$base" show FETCH_HEAD:docs/read-ahead.py |
+    "$DEN_PYTHON" -u - "$base/work/$plan"
+)
+```
+
+The helper checks live lock owners and the parent seal. It uses open
+file paths and completion times as hints for small files the coordinators
+may need soon. It can also read ahead on the shared input list if the
+P3 input check is confirmed but the exact position is unknown. It skips
+image contents. It never issues a completion receipt or edits an input,
+fit or workflow file. Its own lock under `work/` prevents concurrent copies.
+
+This is an optional attempt to reduce cold storage waits. File counts
+measure speculative reads, not verification progress. A warm cache can
+make it unnecessary, and extra reads can compete with other storage
+users. Each path is considered once per invocation. There are up to 12
+readers, dropping to two under moderate pressure. The helper stops
+issuing batches after ten minutes, 3 GiB of small reads, high pressure
+or a change of the monitored phase. In-flight reads may take longer.
+It does not run alongside the full P3 worker queue.
+
 ## 2. Verify the environment or stop after preflight
 
 The launcher honors the existing FSL environment. `FSLDIR` must identify the
