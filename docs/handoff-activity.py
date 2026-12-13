@@ -2,6 +2,7 @@
 import json
 import os
 import re
+import shutil
 import time
 from collections import Counter
 from datetime import datetime
@@ -226,7 +227,7 @@ def p3_phase(work, pid, locks, proc=PROC):
     return phase
 
 
-def show(label, work, pid, snapshot):
+def show(label, work, pid, snapshot, proc):
     latest, q, handoff, files = snapshot
     print(f"{label} coordinator PID {pid or 'not visible'}. Last record "
           f"{latest.get('stage', 'none')} {latest.get('result', '')}. "
@@ -247,6 +248,88 @@ def show(label, work, pid, snapshot):
     if fail.is_file() and fail.stat().st_mtime_ns > max((s[2] for s in files.values() if s), default=0):
         f = read(fail)
         print("  Last recorded failure", f.get("stage"), f.get("counts", {}))
+    if label == "P3":
+        p3_detail(work, pid, snapshot, proc)
+
+
+def stopped_by(sample):
+    """Reconstruct the hard stops used by the original P3 scheduler, per saved sample."""
+    for field, threshold, reason in [
+        ("io_stall_percent", 15, "I/O pressure"), ("iowait_percent", 25, "I/O wait"),
+        ("memory_stall_percent", 5, "RAM pressure"), ("swap_bytes_per_second", 2**20, "swap traffic")
+    ]:
+        if (sample.get(field) or 0) >= threshold:
+            yield reason
+    if any(d["free"] < 2**30 for d in sample.get("disk", {}).values()):
+        yield "disk space"
+    if "available_bytes" in sample and "rss_budget" in sample:
+        free = sample["available_bytes"] - sample["reserve_bytes"] - sample.get("parent_peak_allowance", 0)
+        costs = [sample["rss_budget"][stage] for key, stage in (("other", "l1"), ("l2", "l2"))
+                 if sample.get("ready", {}).get(key)]
+        if costs and free < min(costs):
+            yield "worker RAM"
+
+
+def p3_detail(work, pid, snapshot, proc):
+    latest, q, _, files = snapshot
+    status_path = next((path for path in files if path.name == "status.json"), None)
+    if status_path:
+        entries = read(status_path)
+        counts = Counter(job["stage"] for key, job in entries.items()
+                         if key.startswith(("l1-P3-", "l2-P3-")) and job["status"] == "complete")
+        if q and sum(counts.values()) == q["completed"]:
+            eligible = latest.get("counts", {}).get("eligible")
+            detail = f" of {eligible} ({100 * counts['l1'] / eligible:.1f}%)" if eligible else ""
+            print(f"  P3 checkpoint | L1 {counts['l1']}{detail} | L2 {counts['l2']}")
+    log = p3_log(work, pid, proc)
+    if not log:
+        return
+    with log.open("rb") as stream:
+        stream.seek(max(0, os.fstat(stream.fileno()).st_size - 65536))
+        lines = stream.read().splitlines()
+    if b"RuntimeError: No safe admission for ten minutes, inspect progress.json" not in lines:
+        return
+    print("  P3 exited after ten minutes without a safe worker slot.")
+    if not status_path:
+        return
+    path = status_path.parent / "resources.jsonl"
+    samples = []
+    if path.is_file():
+        with path.open() as stream:
+            for line in stream:
+                try:
+                    s = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if any(s["active"].values()) or not any(s["ready"].values()):
+                    samples.clear()
+                else:
+                    samples.append(s)
+    if samples:
+        stops = Counter(reason for s in samples for reason in stopped_by(s))
+        print(f"  Stop conditions across {len(samples)} idle queue samples | {choices(stops)}")
+
+
+def host(proc, runner):
+    """Current pressure gauges, separate from historical readings at the failed launch."""
+    values = []
+    for resource in ("io", "memory"):
+        try:
+            raw = (proc / "pressure" / resource).read_text()
+            m = re.search(r"^full avg10=([\d.]+)", raw, re.M)
+            if m:
+                values.append(f"{resource} full stall {float(m[1]):.2f}%")
+        except OSError:
+            pass
+    try:
+        m = re.search(r"^MemAvailable:\s+(\d+)", (proc / "meminfo").read_text(), re.M)
+        if m:
+            values.append(f"available RAM {int(m[1])/2**20:.1f} GiB")
+        values.append(f"P3 filesystem free {shutil.disk_usage(runner).free / 2**30:.1f} GiB")
+    except OSError:
+        pass
+    if values:
+        print("Host now | " + " | ".join(values))
 
 
 def summarize(label, root, proc, samples, before):
@@ -254,7 +337,7 @@ def summarize(label, root, proc, samples, before):
     pid = samples[-1][0].get(root)
     work = root / "work"
     after = records(work)
-    show(label, work, pid, after)
+    show(label, work, pid, after, proc)
     initial_open = samples[0][2][root][1]
     previous, opened, helpers = {}, set(), set()
     deltas = {"coordinator": Counter(), "sampled helpers": Counter()}
@@ -275,6 +358,21 @@ def summarize(label, root, proc, samples, before):
         return
     tree = "Parent" if label == "P0–P2" else "P3"
     print("  Newly observed open project paths =", len(opened - initial_open))
+    if tree == "Parent" and opened:
+        kinds = Counter()
+        for path in opened:
+            if path.is_relative_to(root / "derivatives"):
+                if any(p.endswith((".gfeat", ".gfeat.complete.json")) for p in path.parts):
+                    kinds["L2"] += 1
+                elif any(p.endswith((".feat", ".feat.complete.json")) for p in path.parts):
+                    kinds["L1"] += 1
+                else:
+                    kinds["other derivatives"] += 1
+            elif path.is_relative_to(root / "work"):
+                kinds["work files"] += 1
+            elif not path.is_relative_to(root):
+                kinds["external project files"] += 1
+        print("  Parent open file categories sampled |", choices(kinds))
     if helpers:
         print(f"  {tree} helper processes seen =", ", ".join(sorted(helpers)))
     if any(deltas.values()):
@@ -342,6 +440,7 @@ def main(base=BASE, proc=PROC):
         print(f"  Last P3 log write {stamp:%F %T %Z}.")
     summarize("P3", runner, proc, samples, before[runner])
     summarize("P0–P2", base, proc, samples, before[base])
+    host(proc, runner)
     print("FSL processes by visible ancestry at the final sample")
     for name, key in (("P0–P2", base), ("P3", runner), ("Outside these visible trees", None)):
         print(f"  {name}  {choices(fsl[key])}")

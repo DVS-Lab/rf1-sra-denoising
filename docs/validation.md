@@ -9,7 +9,7 @@ real cohort.
 
 | Check | Local result | Scope |
 |---|---|---|
-| `make test` | 132 passed, shell syntax passed | Portable synthetic tests of discovery, source decisions, EVs, variants, smoothing contracts, provenance, resource limits, matching, recovery, P3 overlap, activity reporting and publication |
+| `make test` | 133 passed, shell syntax passed | Portable synthetic tests of discovery, source decisions, EVs, variants, smoothing contracts, provenance, resource limits, matching, recovery, P3 overlap, activity reporting and publication |
 | FSL 6.0.7.19 `feat_model` | 8 designs passed | Four tasks with optional EVs present and absent |
 | FSL 6.0.7.19 FEAT | 6 L1 fits passed | Doors, Social Doors and two runs of each partner task |
 | FSL 6.0.7.19 GFEAT | 3 fixed-effects fits passed | All three measures, including selected child geometry, input stacks and weighted estimates |

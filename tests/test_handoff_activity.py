@@ -144,3 +144,28 @@ def test_empty_queues_and_product_verification_have_distinct_phases(tmp_path):
     assert "checking prepared runs (250 / 400)" == activity.p3_phase(tmp_path, 2, {})
     log.write_text("Waiting for parent spatial receipts 7\n")
     assert "remaining spatial receipts (7)" in activity.p3_phase(tmp_path, 2, {})
+
+
+def test_p3_exit_separates_saved_fits_from_admission_failure(tmp_path, capsys):
+    folder = tmp_path / ("a" * 16)
+    run = folder / "runs/2"
+    run.mkdir(parents=True)
+    (tmp_path / "current.json").write_text(json.dumps({"plan": folder.name}))
+    (folder / "latest.json").write_text('{"stage":"p3_pilot","counts":{"eligible":4}}')
+    q = dict(completed=3, active={}, ready={"other": 2}, io_stall_percent=20.5)
+    (folder / "progress.json").write_text(json.dumps(q))
+    (run / "status.json").write_text(json.dumps({
+        f"{stage}-{variant}-private-{n}": dict(stage=stage, status="complete")
+        for n, (stage, variant) in enumerate([("l1", "P3"), ("l2", "P3"), ("l1", "P3"), ("l2", "P0")])}))
+    (run / "resources.jsonl").write_text("\n".join(map(json.dumps, [
+        q, dict(q, active={"l1": 1}), q, dict(q, memory_stall_percent=9)])))
+    log = tmp_path / "time-p3-1.log"
+    log.write_text("Traceback (most recent call last):\nRuntimeError: No safe admission for ten minutes, inspect progress.json\n")
+    activity.p3_detail(tmp_path, None, activity.records(tmp_path), tmp_path)
+    out = capsys.readouterr().out
+    assert "L1 2 of 4 (50.0%) | L2 1" in out and "private" not in out
+    assert "ten minutes" in out and "I/O pressure=2" in out and "RAM pressure=1" in out
+    (folder / "progress.json").write_text(json.dumps(dict(q, completed=4)))
+    log.write_text("Traceback (most recent call last):\nValueError: private\n")
+    activity.p3_detail(tmp_path, None, activity.records(tmp_path), tmp_path)
+    assert not capsys.readouterr().out

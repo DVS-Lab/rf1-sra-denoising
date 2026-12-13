@@ -242,6 +242,7 @@ def test_coverage_keeps_pending_counts_separate_and_private(completed_parent, ca
     helper["sample"](work, "p01", None, membership)
     out = capsys.readouterr().out
     assert "Completed handoff" in out and "Matched runs 3 | matched visit-measure sets 1" in out
+    assert "Distinct participants 1 | distinct visits 1 | visits with all three measures 0" in out
     assert "sub-synthetic" not in out and str(folder) not in out
 
     write(folder / "latest.json", dict(stage="pilot", result="passed"))

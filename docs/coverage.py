@@ -101,6 +101,10 @@ def coverage(rows, first, matched_l1):
     if any(level not in ("L2", "L1_passthrough") for _, level in counts):
         raise ValueError("Unknown estimate level")
     print(f"Matched runs {matched_l1:,} | matched visit-measure sets {len(units):,}")
+    measures_per_visit = Counter((s, v) for s, v, _ in visits)
+    print(f"Distinct participants {len({s for s, _, _ in visits}):,} | "
+          f"distinct visits {len(measures_per_visit):,} | "
+          f"visits with all three measures {sum(n == len(names) for n in measures_per_visit.values()):,}")
     print(f"{'Reward measure':<20}{'L2':>7}{'Single L1':>12}{'Total':>9}")
     for key, label in names.items():
         paired, single = counts[key, "L2"], counts[key, "L1_passthrough"]
