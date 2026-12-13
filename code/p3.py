@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import csv
+import fcntl
 import json
 import re
 import time
@@ -11,20 +12,33 @@ from pathlib import Path
 
 import MakeConfounds
 import jobs
+import membership
 import preflight
 import records
 from scheduler import identical
-from common import (PIPES, PROJECT, WORK, code_state, digest, freeze, git, group, load_plan,
+from common import (PIPES, PROJECT, WORK, code_state, current, digest, freeze, git, group, load_plan,
                     lock, read, safe_child, verify, write)
 
 P3 = PIPES[3]
 
 
-def wait_for_parent(path, stack):
+def parent_folder(path):
     folder = Path(path).resolve(strict=True)
     if (not re.fullmatch(r"[0-9a-f]{16}", folder.name) or folder.parent.name != "work"
             or folder.parent == WORK or not (folder.parent / "project.lock").is_file()):
         raise ValueError("Supply the sealed plan directory in the separate parent checkout")
+    return folder
+
+
+def existing_plan(folder):
+    if (WORK / "current.json").is_file():
+        plan = load_plan(current())
+        if plan.get("parent", {}).get("folder") == str(folder):
+            return plan
+
+
+def wait_for_parent(path, stack):
+    folder = parent_folder(path)
     print("Waiting for the parent coordinator and its workers to finish", folder.name, flush=True)
     project_fd = stack.enter_context(lock(safe_child(folder.parent, "project.lock"), wait=True))
     parent = load_plan(folder)
@@ -70,6 +84,114 @@ def checked_marker(job, path, parent):
                 (marker["plan"], marker["revision"]) != (parent["id"], parent["revision"]))):
         raise ValueError("Parent completion marker disagrees with its frozen job")
     return marker  # all product fingerprints are checked before publishing each handoff
+
+
+class SpatialInputs:
+    """Start P3 from immutable spatial receipts before the parent's final report."""
+
+    def __init__(self, folder, parent, workers):
+        self.plan = parent
+        self.folder = folder
+        self.rows = {r["id"]: r for r in parent["rows"] if r["eligible"]}
+        if any(P3 in row["eligible"] for row in self.rows.values()):
+            raise ValueError("Overlap requires a P0–P2 parent plan without P3 jobs")
+        self.smooth = {}
+        self.markers = {}
+        files = freeze([folder / "seal.json"])
+        if read(folder / "seal.json") != {"sha256": digest(parent)}:
+            raise ValueError("Parent plan changed while opening it")
+        print("Reading sealed parent smoothing receipts", flush=True)
+        pending = dict(self.rows)
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            while pending:
+                for key, marker in pool.map(self.load_smoothing, list(pending.values())):
+                    if marker is not None:
+                        result = marker["result"]
+                        self.smooth[key] = marker["marker"], result["bold"], result["status"]
+                        self.markers[key] = marker
+                        del pending[key]
+                if pending:
+                    self.await_smoothing(pending)
+        # A fit's identity must stay the same across the parent lock transition.
+        self.lineage = dict(plan=parent["id"], folder=str(folder), report=None, result="pending",
+                            files=files,
+                            smoothing_sha256=digest({m: v["seal"] for m, v in self.markers.items()}))
+
+    def await_smoothing(self, pending):
+        """Keep an early submission from silently dropping work still being smoothed."""
+        with (self.folder.parent / "project.lock").open("rb") as stream:
+            try:
+                fcntl.flock(stream, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                print("Waiting for parent spatial receipts", len(pending), flush=True)
+                time.sleep(20)
+                return
+            completed = ParentFits(self.folder, self.plan)
+            for m in list(pending):
+                if m not in completed.smooth:
+                    del pending[m]  # documented missing input in a partial parent report
+                else:
+                    expected = jobs.smooth_job(self.plan, pending[m]).marker
+                    if str(expected) != completed.smooth[m][0] or not expected.is_file():
+                        raise ValueError("Missing spatial receipt from the original handoff")
+
+    def load_smoothing(self, row):
+        job = jobs.smooth_job(self.plan, row)
+        if job.marker.is_symlink():
+            raise ValueError("Unexpected parent smoothing symlink")
+        if not job.marker.is_file():
+            return row["id"], None
+        marker = checked_marker(job, str(job.marker), self.plan)
+        verify(marker["products"])
+        return row["id"], marker
+
+    def seed(self, queue, rows):
+        for row in rows:
+            m = row["id"]
+            if m in self.markers:
+                marker = queue.smooth[m] = self.markers[m]
+                queue.status[marker["key"]] = dict(stage="smoothing", status="complete", fresh=False,
+                                                    parent_plan=self.plan["id"])
+
+    def check_pilot(self, queue):
+        """Compare the new pilot to available fits without importing provisional results."""
+        references = {}
+        for (m, _), fitted in queue.l1.items():
+            row = self.rows[m]
+            for p in row["eligible"]:
+                job = jobs.l1_job(self.plan, row, p, self.markers[m])
+                if job.marker.is_file():
+                    marker = checked_marker(job, str(job.marker), self.plan)
+                    verify(marker["products"])
+                    identical([marker, fitted], ("mask_sha256", "mean_func_sha256", "task_design_sha256"))
+                    references[m, p] = marker
+        for est in queue.planned:
+            key = est["membership"], P3
+            if key not in queue.l2:
+                continue
+            for p in PIPES[:3]:
+                if all((m, p) in references for m in est["members"]):
+                    job = jobs.l2_job(self.plan, dict(est, pipeline=p), references)
+                    if job.marker.is_file():
+                        marker = checked_marker(job, str(job.marker), self.plan)
+                        verify(marker["products"])
+                        identical([marker, queue.l2[key]], ("mask_sha256",))
+
+    def reconcile(self, queue, stack, workers):
+        """Import validated parent results only after all independent P3 fits."""
+        print("Independent P3 fits finished. Joining the parent handoff.", flush=True)
+        folder, parent, fds = wait_for_parent(self.folder, stack)
+        verify(self.lineage["files"])
+        completed = ParentFits(folder, parent)
+        if self.smooth != completed.smooth:
+            raise ValueError("Final parent smoothing differs from the P3 inputs")
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            list(pool.map(verify, (r["prepared"] for r in self.rows.values())))
+        queue.fds = (*queue.fds, *fds)
+        queue.baseline = completed
+        write(queue.history / "parent-handoff.json", completed.lineage)
+        print("Matching P3 to the final parent fits", flush=True)
+        queue.phase(membership.partition(queue.plan["rows"]), False, reconcile=True)
 
 
 class ParentFits:
@@ -119,7 +241,10 @@ class ParentFits:
                 continue
             original = self.rows[m]
             path, bold, status = self.smooth[m]
+            prior = queue.smooth.get(m)
             smooth = reuse(queue.smooth, m, jobs.smooth_job(self.plan, original), path)
+            if prior is not None and prior != smooth:
+                raise ValueError("Parent smoothing seal changed during P3 processing")
             if (smooth["result"]["bold"], smooth["result"]["status"]) != (bold, status):
                 raise ValueError("Parent smoothing handoff disagrees with the sealed image")
             inherited = []
@@ -167,7 +292,7 @@ def prepare_row(old, folder, baseline, roots):
     return row
 
 
-def prepare(baseline, paths, tools, workers, fds):
+def prepare(baseline, paths, tools, workers, fds, previous=None):
     parent = baseline.plan
     state = code_state()
     revision = git("rev-parse", "HEAD")
@@ -181,17 +306,19 @@ def prepare(baseline, paths, tools, workers, fds):
                     **{k: parent[k] for k in ("inventory_sha256", "candidate_inventory", "spatial_evidence",
                                                "references", "pipelines")})
     name = digest(identity)[:16]
+    if previous and previous["id"] != name:
+        raise ValueError("P3 inputs or workflow changed. Use a separate checkout for a new fit plan.")
     folder = safe_child(WORK, name)
     sealed = (folder / "seal.json").is_file()
     print("Checking parent cohort, source fingerprints and smoothing evidence", flush=True)
     # Both plans use identical source roots. Hash the source inventory once on resume.
-    inventory = preflight.scan(parent["roots"]) if sealed else None
-    preflight.verify_inputs(parent, parent["roots"], inventory)
+    inventory = preflight.scan(parent["roots"], workers) if sealed else None
+    preflight.verify_inputs(parent, parent["roots"], inventory, workers=workers)
     if sealed:
-        plan = load_plan(folder)
+        plan = previous or load_plan(folder)
         if plan["parent"] != baseline.lineage:
             raise ValueError("P3 plan has a different parent handoff")
-        preflight.verify_plan(plan, paths, tools, inventory)
+        preflight.verify_plan(plan, paths, tools, inventory, workers=workers)
     else:
         if folder.exists():
             folder.rename(WORK / f"incomplete-{name}-{time.time_ns()}")

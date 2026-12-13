@@ -3,7 +3,7 @@
 set -euo pipefail
 umask 077
 if (( $# < 1 )); then
-    echo "Usage: bash code/launch_p3.sh /path/to/parent/work/PLAN [--jobs auto]" >&2
+    echo "Usage: bash code/launch_p3.sh /path/to/parent/work/PLAN [--overlap] [--jobs auto]" >&2
     exit 2
 fi
 runner=$(cd "$(dirname "$0")/.." && pwd -P)
@@ -27,4 +27,4 @@ fi
 stamp=$(date -u +%Y%m%dT%H%M%SZ)
 log="work/$stamp-p3-$$.log"
 nohup setsid -w bash code/run_logged.sh p3 --base-plan "$parent_plan" "$@" </dev/null >"$log" 2>&1 &
-printf 'Submitted P3 (PID %s). It will wait for the parent lock.\nPrivate log %s/%s\n' "$!" "$runner" "$log"
+printf 'Submitted P3 (PID %s).\nPrivate log %s/%s\n' "$!" "$runner" "$log"

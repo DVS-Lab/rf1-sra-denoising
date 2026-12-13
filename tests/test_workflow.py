@@ -3,6 +3,7 @@ import csv
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from copy import deepcopy
+from pathlib import Path
 from threading import Event
 from types import SimpleNamespace
 
@@ -182,7 +183,7 @@ def test_queue_and_handoff(tmp_path, monkeypatch):
         scheduler.identical([{"result": {"mask": x}} for x in (1, 2)], ("mask",))
 
 
-def fit_fixture(queue):
+def fit_fixture(queue, final=True):
     """Write sealed sentinel products through the normal scheduler and handoff."""
     dispatched = []
 
@@ -205,7 +206,7 @@ def fit_fixture(queue):
     queue.start = start
     queue.phase(membership.partition(queue.plan["rows"]), False)
     handoff.verify_integrity(queue)
-    return dispatched, handoff.report(queue, True)
+    return dispatched, handoff.report(queue, final)
 
 
 @pytest.fixture
@@ -277,7 +278,7 @@ def test_p3_without_qualifying_runs_reports_partial(tmp_path, monkeypatch, compl
     baseline = p3.ParentFits(base.folder, base.plan)
     monkeypatch.setattr(scheduler, "WORK", tmp_path / "runner" / "work")
     child = dict(plan(tmp_path / "runner", base.plan["rows"]), id="c" * 16, parent=baseline.lineage, pilot=[])
-    monkeypatch.setattr(preflight, "verify_plan", lambda *args: None)
+    monkeypatch.setattr(preflight, "verify_plan", lambda *args, **kwargs: None)
     args = workflow.arguments(["p3", "--base-plan", str(base.folder)])
     assert workflow.run(child, args, (), base.budget, baseline) == 1
     latest = read(scheduler.WORK / child["id"] / "latest.json")
@@ -286,7 +287,6 @@ def test_p3_without_qualifying_runs_reports_partial(tmp_path, monkeypatch, compl
 
 
 def test_p3_waits_for_both_parent_locks(completed_parent, monkeypatch):
-    from pathlib import Path
     base = completed_parent
     project_lock = base.folder.parent / "project.lock"
     output_lock = Path(base.plan["roots"]["output"]) / ".denoising.lock"
@@ -316,11 +316,69 @@ def test_p3_waits_for_both_parent_locks(completed_parent, monkeypatch):
         assert waiting.result(timeout=5) == base.plan["id"]
 
 
+def test_p3_overlap_fits_before_parent_report_and_reconciles_once(tmp_path, monkeypatch, completed_parent):
+    base = completed_parent
+    plan_lock = base.folder.parent / "project.lock"
+    output_lock = Path(base.plan["roots"]["output"]) / ".denoising.lock"
+    # Hide the final record until P3 has completed all its independent fits.
+    record = next(p for p in (base.folder / "records").glob("*.json") if read(p)["stage"] == "full")
+    pending = record.rename(record.with_suffix(".pending"))
+    runner = tmp_path / "p3"
+    monkeypatch.setattr(scheduler, "WORK", runner / "work")
+    args = workflow.arguments(["p3", "--base-plan", str(base.folder), "--overlap"])
+    rows = [row(run=str(n)) for n in (1, 2, 3)]
+    with common.lock(plan_lock), common.lock(output_lock):
+        inputs = p3.SpatialInputs(base.folder, base.plan, workers=2)
+        child = dict(plan(runner, rows), id="b" * 16, parent=inputs.lineage)
+        queue = scheduler.Queue(child, args, (), base.budget, baseline=inputs)
+        dispatched, counts = fit_fixture(queue, final=False)
+        assert dispatched == [("l1", PIPES[3])] * 3 + [("l2", PIPES[3])]
+        assert counts["all_four"] == 0 and not (queue.folder / "latest-handoff.json").exists()
+        inputs.check_pilot(queue)
+        with pytest.raises(ValueError, match="requires the parent"):
+            handoff.report(queue, True)
+        with pytest.raises(ValueError, match="no final full-run report"):
+            p3.ParentFits(base.folder, base.plan)
+        pending.rename(record)
+    refreshed = p3.SpatialInputs(base.folder, base.plan, workers=2)
+    assert refreshed.lineage == inputs.lineage
+    with ExitStack() as stack:
+        inputs.reconcile(queue, stack, workers=2)
+        assert len(queue.fds) == 2
+        handoff.verify_integrity(queue, workers=2)
+        combined = handoff.report(queue, True)
+    assert len(dispatched) == 4
+    assert (combined["parent_l1"], combined["parent_l2"]) == (9, 3)
+    assert (combined["matched_l1_all_four"], combined["all_four"]) == (3, 1)
+    assert read(queue.history / "parent-handoff.json")["result"] == "passed"
+    assert read(queue.folder / "latest-handoff.json")["complete"]
+
+
+def test_overlap_rejects_changed_spatial_receipt(completed_parent, monkeypatch, tmp_path):
+    base = completed_parent
+    (base.folder.parent / "project.lock").touch()
+    (Path(base.plan["roots"]["output"]) / ".denoising.lock").touch()
+    inputs = p3.SpatialInputs(base.folder, base.plan, workers=2)
+    runner = tmp_path / "p3"
+    monkeypatch.setattr(scheduler, "WORK", runner / "work")
+    args = workflow.arguments(["p3", "--base-plan", str(base.folder), "--overlap"])
+    child = dict(plan(runner, [row(run=str(n)) for n in (1, 2, 3)]), id="b" * 16, parent=inputs.lineage)
+    queue = scheduler.Queue(child, args, (), base.budget, baseline=inputs)
+    fit_fixture(queue, final=False)
+    marker = deepcopy(next(iter(inputs.markers.values())))
+    marker["result"]["outside_band"] = True
+    marker["seal"] = digest({k: v for k, v in marker.items() if k != "seal"})
+    write(marker["marker"], marker)
+    with ExitStack() as stack, pytest.raises(ValueError, match="smoothing seal changed"):
+        inputs.reconcile(queue, stack, workers=2)
+    assert not (queue.folder / "latest-handoff.json").exists()
+
+
 def test_cli_live_limit_and_retries():
     for cmd in ("doctor", "run"):
         parsed = workflow.arguments([cmd, "--retry", "job", "--jobs", "auto"])
         assert parsed.retry == ["job"] and parsed.jobs == "auto"
-    for bad in (["run", "--jobs", "0"], ["check", "--retry", "unknown"]):
+    for bad in (["run", "--jobs", "0"], ["check", "--retry", "unknown"], ["run", "--overlap"]):
         with pytest.raises(SystemExit):
             workflow.arguments(bad)
 

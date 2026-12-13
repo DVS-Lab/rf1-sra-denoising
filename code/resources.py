@@ -11,7 +11,7 @@ import time
 
 import psutil
 
-from common import GIB
+from common import GIB, read
 
 STAGES = ("smoothing", "l1", "l2")
 # Before learning from this cohort, allow for whole 4D intermediates. A rapid
@@ -221,6 +221,7 @@ class Budget:
         self.reserve_cpu = reserve_cpu
         self.reserve_bytes = math.ceil(reserve_gib * GIB)
         self.scratch_per_worker = 0  # set from the frozen cohort estimate after preflight
+        self.parent_progress = None
         self.limits = {"smoothing": smooth_limit, "l2": l2_limit}
         self.peaks = dict.fromkeys(STAGES, 0)
         self.logical = psutil.cpu_count() or os.cpu_count() or 1
@@ -259,6 +260,8 @@ class Budget:
         stats = _utilization(self.previous, now, allowed)
         self.previous = now
         usage = {key: shutil.disk_usage(self.roots[key])._asdict() for key in ("scratch", "output")}
+        if self.parent_progress is not None:
+            stats.update(self.parent_usage())
         return dict(**stats, logical_cpus=self.logical, physical_cores=self.physical,
                     affinity_cpus=len(affinity), cpuset_cpus=len(allowed), cgroup_quota=limits["quota"],
                     usable_cpus=threads, host_ram=v.total, host_available=v.available,
@@ -271,6 +274,18 @@ class Budget:
                     scratch_per_worker=self.scratch_per_worker,
                     reserve_cpu=self.reserve_cpu, reserve_bytes=self.reserve_bytes)
 
+    def parent_usage(self):
+        """Reserve slots and peak memory for the parent's remaining workers."""
+        path = self.parent_progress
+        # Worker telemetry is atomic every 30 s. Expire stale snapshots after
+        # three intervals. Host load and available RAM are always measured live.
+        if not path.is_file() or time.time() - path.stat().st_mtime > 90:
+            return {}
+        parent = read(path)
+        counts = parent["active"]
+        return dict(parent_active=counts, parent_peak_allowance=sum(
+            count * parent["rss_budget"][stage] for stage, count in counts.items()))
+
     def capacity(self, snapshot, running, pilot, override):
         """Additional slots by stage if that stage were chosen next. Never sum them."""
         s = snapshot
@@ -281,11 +296,7 @@ class Budget:
         target = math.ceil(.9 * cpus) if self.jobs == "auto" else min(cpus, self.jobs)
         if override is not None:
             target = min(target, max(0, override))
-        if pilot:
-            target = min(target, 8)
-        # Account for other work without subtracting our own workers twice.
-        idle = math.ceil(s["cpuset_cpus"] * (1 - (s["cpu_percent"] or 0) / 100))
-        target = min(target, self._at_sample + max(0, idle - self.reserve_cpu))
+        parent = Counter(s.get("parent_active", {}))
         wait, io = s["iowait_percent"] or 0, s["io_stall_percent"] or 0
         memory = s["memory_stall_percent"] or 0
         swapping = s["swap_bytes_per_second"] or 0
@@ -299,16 +310,23 @@ class Budget:
             # rely on the filesystem reporting transient writes immediately.
             headroom = max(0, s["disk"]["scratch"]["free"] - GIB)
             target = min(target, headroom // self.scratch_per_worker)
+        target = max(0, target - sum(parent.values()))
+        if pilot:
+            target = min(target, 8)
+        # Account for other work without subtracting our own workers twice.
+        idle = math.ceil(s["cpuset_cpus"] * (1 - (s["cpu_percent"] or 0) / 100))
+        target = min(target, self._at_sample + max(0, idle - self.reserve_cpu))
         costs = self.estimates()
         for stage, rss in running:
             costs[stage] = max(costs[stage], math.ceil(rss * 1.25))
         # Available bytes already exclude resident pages. Reserve the remaining
         # peak for each worker, including new starts that have no RSS sample.
-        free = s["available_bytes"] - self.reserve_bytes - sum(
+        free = s["available_bytes"] - self.reserve_bytes - s.get("parent_peak_allowance", 0) - sum(
             max(0, costs[stage] - rss) for stage, rss in running)
         counts = Counter(stage for stage, _ in running)
         slots = {}
         for stage in STAGES:
-            limit = self.limits.get(stage) or target
+            limit = self.limits.get(stage)
+            limit = target if limit is None else limit - parent[stage]
             slots[stage] = max(0, min(target - len(running), limit - counts[stage], free // costs[stage]))
         return slots

@@ -164,3 +164,14 @@ def test_shared_scratch_reservation_and_recovery():
     assert not any(b.capacity(s, active, False, None).values())
     s["disk"]["scratch"]["free"] = 31 * GIB
     assert b.capacity(s, active, False, None)["l1"] == 8
+
+
+def test_overlap_accounts_for_live_parent_and_releases_its_slots(tmp_path):
+    b = budget(jobs=12, l2=4)
+    b.parent_progress = tmp_path / "progress.json"
+    b.parent_progress.write_text(json.dumps(dict(active={"l1": 3, "l2": 1},
+        rss_budget={"l1": 2 * GIB, "l2": GIB})))
+    assert b.capacity(snapshot(**b.parent_usage()), [], False, None) == dict(smoothing=8, l1=8, l2=3)
+    assert b.capacity(snapshot(**b.parent_usage(), available_bytes=21 * GIB), [], False, None)["l1"] == 2
+    b.parent_progress.write_text(json.dumps(dict(active={})))
+    assert b.capacity(snapshot(**b.parent_usage()), [], False, None)["l1"] == 12

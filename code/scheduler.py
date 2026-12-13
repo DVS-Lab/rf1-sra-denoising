@@ -255,11 +255,20 @@ class Queue:
         write(self.folder / "progress.json", message)
         print(encode(message), flush=True)
 
-    def phase(self, groups, pilot):
+    def phase(self, groups, pilot, *, reconcile=False):
         self.pilot, self.groups = pilot, groups
+        if reconcile:
+            self.planned.clear()
+            self.partial.clear()
+            self.unavailable_parent_l2.clear()
         for k, rows in groups.items():
             if self.baseline is not None:
                 self.baseline.seed(self, rows)
+                if reconcile:
+                    # Recompute intersections once. Seen keys protect existing P3
+                    # fixed effects, including failed attempts, from resubmission.
+                    self.plan_l2(rows)
+                    continue
                 targets = [r for r in rows if PIPES[3] in r["eligible"]]
                 self.waiting[k], self.primary_waiting[k] = len(targets), -1
                 for r in targets:

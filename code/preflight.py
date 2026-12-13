@@ -69,16 +69,19 @@ def dependencies(roots):
                 nibabel=nibabel.__version__, psutil=psutil.__version__)
 
 
-def scan(roots):
+def scan(roots, workers=1):
     rows = sorted(inventory.discover(roots), key=rid)
     if len(set(map(rid, rows))) != len(rows) or not rows:
         raise ValueError("Empty inventory or duplicate BIDS keys")
-    for row in rows:
+
+    def fingerprint(row):
         row["id"] = rid(row)
         row["source"] = {}
         if row["approved"]:
             row["source"] = freeze(row[k] for k in ("bold", "mask", "events", "confounds",
                                                     "confounds_json", "raw_bold") if row.get(k) and Path(row[k]).is_file())
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        list(pool.map(fingerprint, rows))
     return rows
 
 
@@ -281,22 +284,21 @@ def preflight(roots, tools, workers, fds):
     return plan
 
 
-def verify_plan(plan, roots, tools, rows=None):
+def verify_plan(plan, roots, tools, rows=None, *, workers=1):
     if plan["roots"] != roots or plan["tools"] != tools or plan["code"] != code_state():
         raise ValueError("Changed roots, tools or workflow. Run preflight for a new plan.")
-    verify_inputs(plan, roots, rows)
+    verify_inputs(plan, roots, rows, workers=workers)
     if "parent" in plan:
         verify(plan["parent"]["files"])
 
 
-def verify_inputs(plan, roots, rows=None):
+def verify_inputs(plan, roots, rows=None, *, workers=1):
     """Recheck frozen sources, governance, spatial evidence, templates and prepared inputs."""
-    if digest(scan(roots) if rows is None else rows) != plan["inventory_sha256"]:
+    if digest(scan(roots, workers) if rows is None else rows) != plan["inventory_sha256"]:
         raise ValueError("Inputs, eligibility or inventory changed. Run preflight for a new plan.")
     if candidate_inventory(spatial.index(roots), plan["rows"]) != plan["candidate_inventory"]:
         raise ValueError("Upstream smoothing inventory changed. Run preflight again.")
     verify(plan["templates"])
     verify(plan["spatial_evidence"])
-    for row in plan["rows"]:
-        if row["eligible"]:
-            verify(row["prepared"])
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        list(pool.map(verify, (row["prepared"] for row in plan["rows"] if row["eligible"])))

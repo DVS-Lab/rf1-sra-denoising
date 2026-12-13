@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+from itertools import chain
 import subprocess
 from pathlib import Path
 
@@ -38,17 +40,26 @@ def details(marker):
                 completion_status="validated")
 
 
-def verify_integrity(queue):
-    # Validate all changed files after downstream jobs ran, without reading 4D data a second time.
-    for collection in (queue.smooth, queue.l1, queue.l2):
-        for marker in collection.values():
-            if jobs.unseal(marker["marker"]) != marker:
-                raise ValueError("Receipt changed during processing")
-            verify(marker["products"])
+def verify_integrity(queue, workers=1):
+    """Recheck sealed products with bounded metadata reads and visible progress."""
+    def check(marker):
+        if jobs.unseal(marker["marker"]) != marker:
+            raise ValueError("Receipt changed during processing")
+        verify(marker["products"])
+
+    collections = (queue.smooth, queue.l1, queue.l2)
+    total = sum(map(len, collections))
+    markers = chain.from_iterable(c.values() for c in collections)
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        for done, _ in enumerate(pool.map(check, markers), 1):
+            if done % 250 == 0 or done == total:
+                print("Verified product receipts", done, "of", total, flush=True)
 
 
 def report(queue, final):
     plan, folder = queue.plan, queue.history
+    if final and "parent" in plan and queue.baseline.lineage["result"] not in ("passed", "partial"):
+        raise ValueError("Final P3 handoff requires the parent full-run report")
     rows = {r["id"]: r for r in plan["rows"]}
     counts = Counter(plan["counts"])
     counts.update(queue.metrics())
@@ -155,12 +166,14 @@ def report(queue, final):
                                        r.get("nuisance", {}).get("issues", {}).items())))
     if "parent" in plan:
         summary["parent_plan"] = plan["parent"]["plan"]
-        summary["parent_result"] = plan["parent"]["result"]
-        summary["parent_report"] = plan["parent"]["report"]
+        summary["parent_result"] = queue.baseline.lineage["result"]
+        summary["parent_report"] = queue.baseline.lineage["report"]
         summary["requested_pipelines"] = [PIPES[3]]
     write(folder / "summary.json", summary)
     write(folder / "problems.json", {k: queue.status[k] for k in queue.failures + queue.reviews})
     if final:
+        if "parent" in plan:
+            verify(queue.baseline.lineage["files"])
         complete = not queue.failures and not queue.reviews and ("parent" not in plan or queue.has_target_l1())
         write(queue.folder / "latest-handoff.json", dict(directory=str(folder), complete=complete, plan=plan["id"]))
     return counts

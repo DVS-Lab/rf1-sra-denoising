@@ -39,12 +39,16 @@ def arguments(argv):
     p.add_argument("--reserve-cpu", type=int, default=2)
     p.add_argument("--reserve-gib", type=float, default=12)
     p.add_argument("--base-plan", type=Path, help="parent plan directory for the P3 follow-up")
+    p.add_argument("--overlap", action="store_true",
+                   help="fit P3 from sealed spatial inputs while the parent finishes")
     p.add_argument("--stage", choices=["smoothing", "l1", "l2"], default="l2", help="check through stage")
     p.add_argument("--retry", action="append", default=[], metavar="JOB_ID",
                    help="archive and retry this failed/unmarked job only, repeatable")
     args = p.parse_args(argv)
     if (args.command == "p3") != (args.base_plan is not None):
         p.error("p3 requires --base-plan, which applies only to p3")
+    if args.overlap and args.command != "p3":
+        p.error("--overlap applies only to p3")
     if args.retry and args.command not in ("doctor", "run", "pilot", "smoothing", "l1", "l2", "p3"):
         p.error("--retry requires a processing command for an existing plan")
     args.through = args.command if args.command in ("smoothing", "l1", "l2") else (
@@ -93,7 +97,7 @@ def disk_guard(plan, queue):
         raise RuntimeError("Insufficient space for projected full run. See pilot-storage.json")
 
 
-def run(plan, args, fds, budget, baseline=None):
+def run(plan, args, fds, budget, baseline=None, *, stack=None, workers=1):
     from preflight import verify_plan
     import handoff
     import membership
@@ -107,7 +111,9 @@ def run(plan, args, fds, budget, baseline=None):
     full = args.command in ("run", "launch", "pilot")
     if full or (baseline is not None and pilot):
         queue.phase(pilot, True)
-        handoff.verify_integrity(queue)
+        handoff.verify_integrity(queue, workers)
+        if args.overlap:
+            baseline.check_pilot(queue)
         counts = handoff.report(queue, False)
         passed = queue.has_target_l1() and not queue.failures
         pilot_result = ("partial" if queue.reviews else "passed") if passed else "failed"
@@ -116,13 +122,15 @@ def run(plan, args, fds, budget, baseline=None):
         if not passed or args.command == "pilot":
             return int(not passed or bool(queue.reviews))
         disk_guard(plan, queue)
-        verify_plan(plan, plan["roots"], plan["tools"])
+        verify_plan(plan, plan["roots"], plan["tools"], workers=workers)
         groups = {k: v for k, v in groups.items() if k not in selected}
     queue.phase(groups, False)
+    if args.overlap:
+        baseline.reconcile(queue, stack, workers)
     if queue.retries:
         raise ValueError("Unknown or unavailable retry keys, see private prior problems.json")
-    handoff.verify_integrity(queue)
-    verify_plan(plan, plan["roots"], plan["tools"])
+    handoff.verify_integrity(queue, workers)
+    verify_plan(plan, plan["roots"], plan["tools"], workers=workers)
     counts = handoff.report(queue, args.through == "l2")
     stage = "full" if full else args.command
     missing_p3 = baseline is not None and not queue.has_target_l1()
@@ -177,13 +185,20 @@ def main(argv=None):
             parent_fds = ()
             if args.command == "p3":
                 import p3
-                base, parent, parent_fds = p3.wait_for_parent(args.base_plan, stack)
+                base = p3.parent_folder(args.base_plan)
+                previous = p3.existing_plan(base)
+                if previous:
+                    args.overlap = "smoothing_sha256" in previous["parent"]
+                    print("Resuming P3 plan", previous["id"], flush=True)
+                if args.overlap:
+                    parent = load_plan(base)
+                else:
+                    base, parent, parent_fds = p3.wait_for_parent(args.base_plan, stack)
                 paths = roots(parent["roots"])
                 for dest in (Path(paths["output"]), WORK):
                     for source in (Path(parent["roots"]["output"]), base.parent):
                         if dest.is_relative_to(source) or source.is_relative_to(dest):
                             raise ValueError("P3 work and derivatives must be separate from the parent")
-                baseline = p3.ParentFits(base, parent)
             else:
                 paths = roots()
             out = Path(paths["output"])
@@ -197,13 +212,19 @@ def main(argv=None):
             print("Resources", json.dumps(snapshot, sort_keys=True), flush=True)
             if args.command == "doctor":
                 return 0
+            workers = max(1, min(8, snapshot["usable_cpus"] - args.reserve_cpu,
+                                  8 if args.jobs == "auto" else args.jobs,
+                                  (snapshot["available_bytes"] - budget.reserve_bytes) // GIB))
+            if args.command == "p3":
+                if args.overlap:
+                    baseline = p3.SpatialInputs(base, parent, workers)
+                    budget.parent_progress = base / "progress.json"
+                else:
+                    baseline = p3.ParentFits(base, parent)
             stage = "p3_preflight" if baseline is not None else "preflight"
             if args.command in ("preflight", "launch", "p3"):
-                workers = max(1, min(8, snapshot["usable_cpus"] - args.reserve_cpu,
-                                      8 if args.jobs == "auto" else args.jobs,
-                                      (snapshot["available_bytes"] - budget.reserve_bytes) // GIB))
                 if baseline is not None:
-                    plan = p3.prepare(baseline, paths, tools, workers, fds)
+                    plan = p3.prepare(baseline, paths, tools, workers, fds, previous)
                 else:
                     plan = preflight.preflight(paths, tools, workers, fds)
                 if args.command == "preflight":
@@ -215,7 +236,7 @@ def main(argv=None):
                 preflight.verify_plan(plan, paths, tools)
             stage = "full" if args.command in ("run", "launch") else args.command
             budget.scratch_per_worker = plan["storage"]["scratch_per_worker"]
-            return run(plan, args, fds, budget, baseline)
+            return run(plan, args, fds, budget, baseline, stack=stack, workers=workers)
         except Exception as exc:
             record_failure(stage, exc)
             raise
