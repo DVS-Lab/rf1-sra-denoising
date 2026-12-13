@@ -120,8 +120,14 @@ the identified waiter and rechecks that the original coordinator still
 owns the parent lock. A confirmed idle waiter is terminated, the sibling
 checkout is fast-forwarded under its own locks, and a detached overlap
 launch takes its place. If P3 has progressed or its identity is uncertain,
-the helper skips the switch. A Linux Python with PID descriptor support
-is required for the switch.
+the helper skips the switch.
+
+Any FSL-enabled Linux2 terminal works, including a fresh shell in your
+home directory. On x86-64 and ARM64 Linux, the helper can use Python's
+standard library to [open a process descriptor](https://man7.org/linux/man-pages/man2/pidfd_open.2.html)
+and [signal the verified waiter](https://man7.org/linux/man-pages/man2/pidfd_send_signal.2.html)
+when the parent Python lacks those functions. If the kernel cannot open
+the descriptor or pause the waiter, the original submission stays queued.
 
 ```bash
 (

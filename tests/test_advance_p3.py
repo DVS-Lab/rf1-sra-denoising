@@ -1,9 +1,12 @@
 """Model Linux locks and PID descriptors without signalling host processes."""
+import ctypes
+import errno
 import importlib.util
 import os
 from pathlib import Path
 import signal
 import subprocess
+from types import SimpleNamespace
 
 import pytest
 
@@ -88,8 +91,52 @@ def test_parent_finishes_during_switch(waiter, monkeypatch):
     assert sent == [signal.SIGSTOP, signal.SIGCONT]
 
 
-def test_switch_updates_only_sibling_and_launches_once(waiter, tmp_path, monkeypatch):
+def simulate_linux(monkeypatch, missing, sent, *, fail=None):
+    if missing in ("open", "both"):
+        monkeypatch.delattr(advance.os, "pidfd_open")
+    if missing in ("signal", "both"):
+        monkeypatch.delattr(advance.signal, "pidfd_send_signal")
+    host = SimpleNamespace(sysname="Linux", machine="x86_64")
+    monkeypatch.setattr(advance.os, "uname", lambda: host)
+    opened = []
+
+    def syscall(number, *args):
+        if number == fail:
+            ctypes.set_errno(errno.ENOSYS)
+            return -1
+        if number == 434:
+            assert args == (303, 0)
+            opened.append(os.open(os.devnull, os.O_RDONLY))
+            return opened[-1]
+        fd, sig, info, flags = args
+        assert number == 424 and (fd, info, flags) == (opened[-1], None, 0)
+        sent.append(sig)
+        return 0
+
+    def libc(name, *, use_errno):
+        assert name is None and use_errno
+        return SimpleNamespace(syscall=syscall)
+
+    monkeypatch.setattr(ctypes, "CDLL", libc)
+    return opened
+
+
+@pytest.mark.parametrize("fail", [434, 424])
+def test_unavailable_kernel_call_keeps_waiter(waiter, monkeypatch, fail, capsys):
     proc, plan, runner, files, sent = waiter
+    opened = simulate_linux(monkeypatch, "both", sent, fail=fail)
+    assert not advance.retire_waiter(proc, files, plan, runner)
+    assert "Keeping the original submission" in capsys.readouterr().out
+    assert not sent
+    for fd in opened:
+        with pytest.raises(OSError) as exc:
+            os.fstat(fd)
+        assert exc.value.errno == errno.EBADF
+
+
+@pytest.fixture
+def upgrade(waiter, tmp_path, monkeypatch):
+    runner = waiter[2]
     source = tmp_path / "source"
 
     def git(folder, *args):
@@ -114,6 +161,35 @@ def test_switch_updates_only_sibling_and_launches_once(waiter, tmp_path, monkeyp
     git(runner, "fetch", "origin", "main")
     revision = git(runner, "rev-parse", "FETCH_HEAD")
     monkeypatch.setattr(advance.shutil, "which", lambda tool: tool)
+    return git, revision
+
+
+@pytest.mark.parametrize("preparing", [True, False])
+def test_status_without_pidfd_support(waiter, upgrade, monkeypatch, preparing, capsys):
+    proc, plan, runner, files, sent = waiter
+    git, revision = upgrade
+    previous = git(runner, "rev-parse", "HEAD")
+    opened = simulate_linux(monkeypatch, "both", sent, fail=424)
+    if preparing:
+        (proc / "locks").write_text(
+            f"3: FLOCK ADVISORY WRITE 303 {key(files['parent'])} 0 EOF\n"
+            f"4: FLOCK ADVISORY WRITE 303 {key(files['runner'])} 0 EOF\n")
+    advance.advance(plan, runner, revision, proc)
+    output = capsys.readouterr().out
+    if preparing:
+        assert not opened and "preparing its inputs" in output
+    else:
+        assert opened and "remains queued" in output
+    assert not sent and not (runner / "work/launches").exists()
+    assert git(runner, "rev-parse", "HEAD") == previous
+
+
+@pytest.mark.parametrize("missing", [None, "open", "signal", "both"])
+def test_switch_updates_only_sibling_and_launches_once(waiter, upgrade, monkeypatch, missing):
+    proc, plan, runner, files, sent = waiter
+    git, revision = upgrade
+    if missing:
+        simulate_linux(monkeypatch, missing, sent)
     advance.advance(plan, runner, revision, proc)
     assert git(runner, "rev-parse", "HEAD") == revision
     assert sent == [signal.SIGSTOP, signal.SIGTERM, signal.SIGCONT]

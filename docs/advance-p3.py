@@ -1,5 +1,6 @@
 """Move a detached, still-waiting Linux2 P3 launch to the overlap runner."""
 import argparse
+import errno
 import fcntl
 import json
 import os
@@ -72,6 +73,41 @@ def is_original_waiter(process, plan, runner):
         return False
 
 
+def pidfd_api():
+    """Use stable Linux process descriptors even on Python builds missing the bindings."""
+    if hasattr(os, "pidfd_open") and hasattr(signal, "pidfd_send_signal"):
+        return os.pidfd_open, signal.pidfd_send_signal
+
+    import ctypes
+
+    host = os.uname()
+    if (host.sysname != "Linux" or host.machine not in ("x86_64", "aarch64")
+            or ctypes.sizeof(ctypes.c_void_p) != 8):
+        raise OSError(errno.ENOSYS, "Unsupported Linux pidfd ABI")
+
+    # Linux x86-64 syscall_64.tbl and asm-generic/unistd.h (arm64).
+    sys_pidfd_open = 434
+    sys_pidfd_send_signal = 424
+    syscall = ctypes.CDLL(None, use_errno=True).syscall
+    syscall.argtypes = [ctypes.c_long]
+    syscall.restype = ctypes.c_long
+
+    def checked_call(number, *args):
+        result = syscall(number, *args)
+        if result == -1:
+            code = ctypes.get_errno()
+            raise OSError(code, os.strerror(code))
+        return result
+
+    def open_descriptor(pid):
+        return checked_call(sys_pidfd_open, pid, 0)
+
+    def send_signal(fd, sig):
+        checked_call(sys_pidfd_send_signal, fd, int(sig), None, 0)
+
+    return open_descriptor, send_signal
+
+
 def retire_waiter(proc, files, plan, runner):
     owners, waiting = locks(proc, files)
     pid = owners.get("runner")
@@ -83,11 +119,20 @@ def retire_waiter(proc, files, plan, runner):
     # A referenced process descriptor cannot be redirected by PID recycling.
     # Freeze briefly and recheck ownership, since the parent could finish
     # between the kernel snapshot and delivery of the stop signal.
-    fd = os.pidfd_open(pid)
+    try:
+        open_descriptor, send_signal = pidfd_api()
+        fd = open_descriptor(pid)
+    except (ImportError, AttributeError, OSError) as exc:
+        print("Could not open a Linux process descriptor. Keeping the original submission.", exc)
+        return False
     try:
         if locks(proc, files) != (owners, waiting) or not is_original_waiter(process, plan, runner):
             return False
-        signal.pidfd_send_signal(fd, signal.SIGSTOP)
+        try:
+            send_signal(fd, signal.SIGSTOP)
+        except OSError as exc:
+            print("Linux could not pause the verified waiter. Keeping the original submission.", exc)
+            return False
         try:
             deadline = time.monotonic() + 3
             while (process / "stat").read_text().rsplit(")", 1)[1].split()[0] != "T":
@@ -99,10 +144,10 @@ def retire_waiter(proc, files, plan, runner):
             if (locks(proc, files)[0] != owners or not is_original_waiter(process, plan, runner)
                     or (runner / "work/current.json").exists()):
                 return False
-            signal.pidfd_send_signal(fd, signal.SIGTERM)
+            send_signal(fd, signal.SIGTERM)
         finally:
             try:
-                signal.pidfd_send_signal(fd, signal.SIGCONT)
+                send_signal(fd, signal.SIGCONT)
             except ProcessLookupError:
                 pass
         if not select.select([fd], [], [], 5)[0]:
@@ -113,7 +158,7 @@ def retire_waiter(proc, files, plan, runner):
         os.close(fd)
 
 
-def status(work, *, preparing=False):
+def status(work, *, preparing=False, queued=False):
     if (work / "current.json").is_file():
         folder = work / json.loads((work / "current.json").read_text())["plan"]
         print("P3 already has a frozen plan.", folder.name)
@@ -127,6 +172,8 @@ def status(work, *, preparing=False):
     else:
         if preparing:
             print("P3 has acquired the parent project lock and is preparing its inputs.")
+        elif queued:
+            print("P3 remains queued for the parent project lock.")
         else:
             print("The previous launch could not be confirmed as a waiting coordinator.")
         latest = max(work.glob("*-p3-*.log"), key=lambda p: p.stat().st_mtime_ns, default=None)
@@ -160,16 +207,14 @@ def advance(plan, runner, revision, proc=Path("/proc")):
     for tool in ("flock", "nohup", "setsid", "feat", "feat_model", "fsl_sub", "afni"):
         if not shutil.which(tool):
             raise ValueError("Missing executable in this shell: " + tool)
-    if not hasattr(os, "pidfd_open") or not hasattr(signal, "pidfd_send_signal"):
-        raise RuntimeError("Use the parent launcher's Linux Python with pidfd support")
 
     with exclusive(work / "p3-upgrade.lock"):
         previous = git("rev-parse", "HEAD")
         launcher = ["bash", "code/launch_p3.sh", str(plan), "--jobs", "auto"]
         if not retire_waiter(proc, files, plan, runner):
-            owners, _ = locks(proc, files)
+            owners, waiting = locks(proc, files)
             preparing = "runner" in owners and owners["runner"] == owners.get("parent")
-            return status(work, preparing=preparing)
+            return status(work, preparing=preparing, queued=("parent", owners.get("runner")) in waiting)
         try:
             # setsid -w can retain the launch lock briefly while reaping Python.
             with exclusive(work / "p3-launch.lock", timeout=5), exclusive(files["runner"]):
