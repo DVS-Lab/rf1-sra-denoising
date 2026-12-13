@@ -49,8 +49,9 @@ The original P0/P1 HTML contains mean and difference slices. The full
 t volumes stay on Linux2. Neither analysis runs
 [FSL randomise](https://fsl.fmrib.ox.ac.uk/fsl/docs/statistics/randomise.html)
 or tests voxelwise significance. Only the original ROI comparison used
-participant sign flips. Any whole-brain permutation analysis would need
-the participant-level paired contrasts and a specified correction strategy.
+participant sign flips. The separate [whole-brain analysis](randomise.md)
+builds participant differences from the original fits and tests all nine
+comparisons with two-sided cluster-extent correction.
 
 ## Reproduce privately
 

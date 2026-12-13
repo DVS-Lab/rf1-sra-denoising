@@ -67,6 +67,9 @@ checkout in a browser to see the aggregate tables and nine group slices.
 The report is self-contained. Its exact content is pinned in the privacy check.
 The [age and P2 follow-up](docs/p01-followup.md) estimates age slopes
 of the P1 minus P0 change and displays matched P0, P1 and P2 group maps.
+The separate [whole-brain randomise analysis](docs/randomise.md) tests
+each pair of these pipelines for each measure using two-sided cluster
+extent at t = 3.1 and reports correction across all nine comparisons.
 The [private map viewer](docs/linux2-runbook.md#inspect-matched-p0p1-maps-privately)
 displays linked P0 and P1 slices for one matched visit and measure at a time.
 
