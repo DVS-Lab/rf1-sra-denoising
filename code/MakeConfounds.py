@@ -24,7 +24,8 @@ PIPELINES = tuple(SPEC)
 P0, P1, P2, P3 = PIPES
 LITERAL = [f"a_comp_cor_{i:02d}" for i in range(6)]
 MOTION = ["trans_x", "trans_y", "trans_z", "rot_x", "rot_y", "rot_z", "framewise_displacement"]
-COMPONENT = re.compile(r"a_comp_cor_(\d+)")
+COMPONENT = re.compile(r"[acw]_comp_cor_(\d+)")
+MASK_PREFIX = {"WM": "w_comp_cor_", "CSF": "c_comp_cor_"}
 
 if (PIPELINES != PIPES or SPEC[P0]["tissue"] or SPEC[P1]["tissue"] != LITERAL
         or SPEC[P2]["tissue"] != ["white_matter", "csf"]
@@ -135,7 +136,12 @@ def _selections(components, tissue, json_status):
         selected = []
         n = SPEC[P3]["components_per_mask"]
         for mask in SPEC[P3]["masks"]:
-            choices = [c for c in components if c in tissue and components[c]["mask"] == mask]
+            valid = [c for c, info in components.items() if c in tissue and info["mask"] == mask]
+            choices = [c for c in valid if c.startswith(MASK_PREFIX[mask])]
+            # Older exports number all decompositions under a_comp_cor. Use
+            # one complete, sidecar-confirmed series per mask in either format.
+            if len(choices) < n:
+                choices = [c for c in valid if c.startswith("a_comp_cor_")]
             if len(choices) < n:
                 issues[P3] = f"insufficient_{mask.lower()}_components"
                 break

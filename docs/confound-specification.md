@@ -41,6 +41,13 @@ conditions.
 | `P2-wmcsf` | `white_matter`, `csf` |
 | `P3-acompcor10` | First five valid WM-specific components then first five valid CSF-specific components, ordered by numeric aCompCor index within each mask. |
 
+For P3, fMRIPrep 25.2.5 writes WM components under `w_comp_cor_*` and CSF
+components under `c_comp_cor_*`. The selector checks the JSON mask for each
+column. It also supports an earlier layout with anatomy-labeled
+`a_comp_cor_*` columns. Each tissue contributes five valid components from
+one naming scheme, with preference for its tissue-specific prefix.
+[fMRIPrep component naming](https://github.com/nipreps/fmriprep/blob/25.2.5/fmriprep/interfaces/confounds.py#L272-L279)
+
 An unreadable JSON structure or missing JSON prevents P3. Literal selection
 still works from the TSV. Combined masks and unknown masks cannot fill a P3
 slot. P3 implements the requested anatomical component-selection strategy

@@ -66,6 +66,43 @@ def test_exact_matrices_mask_order_sidecars_and_summary(source, tmp_path):
         conf.prepare(row, out, {})
 
 
+def test_tissue_specific_prefixes_require_matching_masks_and_preserve_primary_fits(source, tmp_path):
+    row, tsv, sidecar, frame, _ = source
+    info = json.loads(sidecar.read_text())
+    for column in info.values():
+        column["Mask"] = "combined"
+    sidecar.write_text(json.dumps(info))
+    before = conf.prepare(row, tmp_path / "combined", {})
+    assert before["issues"][P3] == "insufficient_wm_components"
+
+    rng = np.random.default_rng(13)
+    for prefix, mask in (("c", "CSF"), ("w", "WM")):
+        for i in reversed(range(6)):
+            name = f"{prefix}_comp_cor_{i:02d}"
+            frame[name] = rng.normal(size=N)
+            info[name] = {"Mask": mask, "Method": "aCompCor", "Retained": True}
+    info["w_comp_cor_01"]["Retained"] = False
+    frame["c_comp_cor_00"] = 0
+    frame.to_csv(tsv, sep="\t", index=False, na_rep="n/a")
+    sidecar.write_text(json.dumps(info))
+    result = conf.prepare(row, tmp_path / "split", {})
+    picked = result["variants"][P3]
+    expected = [f"w_comp_cor_{i:02d}" for i in (0, 2, 3, 4, 5)]
+    expected.extend(f"c_comp_cor_{i:02d}" for i in range(1, 6))
+    assert picked["tissue_columns"] == expected
+    assert [picked["components"][c]["mask"] for c in expected] == ["WM"] * 5 + ["CSF"] * 5
+    for p in (P0, P1, P2):
+        assert result["variants"][p]["columns"] == before["variants"][p]["columns"]
+        assert result["variants"][p]["matrix_sha256"] == before["variants"][p]["matrix_sha256"]
+
+    info["c_comp_cor_02"]["Mask"] = "unknown"
+    info["a_comp_cor_00"]["Mask"] = "CSF"
+    sidecar.write_text(json.dumps(info))
+    short = conf.prepare(row, tmp_path / "short", {})
+    assert short["issues"][P3] == "insufficient_csf_components"
+    assert P3 not in short["variants"]
+
+
 @pytest.mark.parametrize("contents", ["not JSON", "[]", '{"repeated":1,"repeated":2}', None])
 def test_bad_metadata_only_blocks_p3(source, tmp_path, contents):
     row, _, sidecar, _, _ = source
