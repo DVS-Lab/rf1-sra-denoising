@@ -155,20 +155,23 @@ counters. It prints aggregate activity and process names.
 (
   set -eo pipefail
   repo=/ZPOOL/data/projects/rf1-sra-denoising
+  source "$repo/code/project_config.sh"
   git -C "$repo" fetch -q origin main
-  git -C "$repo" show FETCH_HEAD:docs/handoff-activity.py | python3 -
+  git -C "$repo" show FETCH_HEAD:docs/handoff-activity.py | "$DEN_PYTHON" -
 )
 ```
 
-The check distinguishes a wait before P3 starts from a wait to combine
-results after the independent P3 fits finish. The final worker snapshot
-can stay fixed while the original
-coordinator verifies products, checks inputs, measures output size and
-writes tables. An updated handoff file is a reporting checkpoint. CPU
-time, read calls and newly observed open project paths show activity
-between checkpoints. A quiet sample leaves progress undetermined.
-The FSL counts group processes by their visible parentage at the end of
-the sample.
+The check identifies the live P3 command's `--overlap` option and
+distinguishes a wait before P3 starts from a wait to combine results
+after the independent fits finish. P3 can read spatial receipts and
+audit inputs before its first worker snapshot. A final queue snapshot
+can stay fixed during product verification, input checks and reporting.
+
+An increasing audit or completion count or a new handoff file shows
+progress. Each process tree has separate CPU, read and open file
+measurements. They show activity between checkpoints. A quiet sample
+leaves progress undetermined. FSL counts group processes by their
+visible parentage at the end of the sample.
 
 ## 2. Verify the environment or stop after preflight
 

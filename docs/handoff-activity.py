@@ -1,4 +1,4 @@
-"""Sample the original RF1 handoff and the queued P3 follow-up on Linux2."""
+"""Sample both RF1 coordinators and their workers on Linux2 without touching either queue."""
 import json
 import os
 import re
@@ -10,9 +10,9 @@ from pathlib import Path
 
 BASE = Path("/ZPOOL/data/projects/rf1-sra-denoising")
 PROC = Path("/proc")
-TOOLS = {"feat", "film_gls", "flameo", "fslmaths"}
+TOOLS = {"feat", "feat_model", "film_gls", "flameo", "fslmaths", "fslstats", "tsplot"}
 TABLES = ("status.json", "run-status.tsv", "smoothing.tsv", "L1.tsv", "L2.tsv",
-          "reward.tsv", "all_four-reward.tsv", "summary.json", "problems.json")
+          "reward.tsv", "all_four-reward.tsv", "summary.json", "problems.json", "parent-handoff.json")
 
 
 def read(path):
@@ -116,13 +116,14 @@ def sample(proc, base, runner):
     procs, coords = processes(proc, {base: (b"launch", b"run", b"pilot"), runner: (b"p3",)})
     owners = {v: k for k, v in coords.items()}
     fsl = {scope: Counter() for scope in (base, runner, None)}
-    counters, opened, helpers = {}, set(), set()
+    trees = {root: ({}, set(), set()) for root in (base, runner)}
     for pid, (_, tool, start, cpu, _) in procs.items():
         scope = ancestry(pid, procs, owners)
         if tool in TOOLS:
             fsl[scope][tool] += 1
-        if scope != base:
+        if scope is None:
             continue
+        counters, opened, helpers = trees[scope]
         path = proc / str(pid)
         values = {"cpu": cpu}
         try:
@@ -133,7 +134,7 @@ def sample(proc, base, runner):
         except OSError:
             pass
         counters[pid, start] = values
-        if pid != coords[base]:
+        if pid != coords[scope]:
             helpers.add(tool)
         try:
             for fd in (path / "fd").iterdir():
@@ -145,22 +146,25 @@ def sample(proc, base, runner):
                     opened.add(target)
         except OSError:
             pass
-    return coords, fsl, counters, opened, helpers
+    return coords, fsl, trees
 
 
-def p3_phase(work, pid, locks, proc=PROC):
-    log = None
+def p3_log(work, pid, proc):
     if pid is not None:
         try:
             target = (proc / str(pid) / "fd/1").readlink()
             if target.parent == work and target.is_file():
-                log = target
+                return target
         except OSError:
             pass
-    if log is None:
-        log = max(work.glob("*-p3-*.log"), key=lambda p: p.stat().st_mtime_ns, default=None)
+    return max(work.glob("*-p3-*.log"), key=lambda p: p.stat().st_mtime_ns, default=None)
+
+
+def p3_phase(work, pid, locks, proc=PROC):
+    log = p3_log(work, pid, proc)
     phase = "submitted" if log else "no submission log"
     independent_done = False
+    frame = None
     prefixes = [("Waiting for the parent", "last logged a wait for the parent"),
                 ("Reading sealed parent smoothing", "checking the original spatial receipts"),
                 ("Waiting for parent spatial", "waiting for remaining spatial receipts"),
@@ -178,12 +182,29 @@ def p3_phase(work, pid, locks, proc=PROC):
                 for prefix, label in prefixes:
                     if line.startswith(prefix):
                         phase = label
+                if phase == "error in latest launch":
+                    # Only public workflow source locations, never exception text or paths.
+                    match = re.match(r'  File "(?:.*/)?code/(p3|preflight|workflow|common|handoff|jobs|'
+                                     r'MakeConfounds|scheduler|resources|spatial|inventory|models)\.py", line (\d+)', line)
+                    if match:
+                        frame = f"{match[1]}.py line {match[2]}"
+                count = re.fullmatch(r"(?:Audited (\d+) runs|Verified product receipts (\d+) of (\d+)|"
+                                     r"Waiting for parent spatial receipts (\d+)|P3 eligible runs (\d+) \| .+)", line.strip())
+                if count:
+                    phase += " (" + " / ".join(n for n in count.groups() if n) + ")"
                 if line.startswith('{"active":'):
                     try:
                         data = json.loads(line)
                     except json.JSONDecodeError:
                         continue  # the last telemetry line can still be in flight
-                    phase = "running P3 pilot" if data["pilot"] else "in P3 full queue or final checks"
+                    if any(data.get("active", {}).values()):
+                        phase = "running P3 pilot" if data["pilot"] else "running P3 full queue"
+                    elif any(data.get("ready", {}).values()):
+                        phase = "has pending jobs and no workers in the last snapshot"
+                    elif "ready" in data:
+                        phase = "in post-pilot checks" if data["pilot"] else "drained the last fit queue"
+                    else:
+                        phase = "running P3 pilot" if data["pilot"] else "entered the P3 full queue"
     for label in ("parent project", "parent derivatives"):
         if locks.get((label, pid)) == "waiting":
             if independent_done:
@@ -193,13 +214,15 @@ def p3_phase(work, pid, locks, proc=PROC):
         if locks.get(("parent derivatives", pid)) == "holding":
             return "acquired both parent locks and is reading the handoff"
         return "acquired the parent project lock"
+    if phase == "error in latest launch" and frame:
+        return f"{phase} ({frame})"
     if pid is None and phase not in ("finished reporting", "error in latest launch", "no submission log"):
         return f"has no visible coordinator (last log phase = {phase})"
     return phase
 
 
-def show(label, work, pid):
-    latest, q, handoff, files = records(work)
+def show(label, work, pid, snapshot):
+    latest, q, handoff, files = snapshot
     print(f"{label} coordinator PID {pid or 'not visible'}. Last record "
           f"{latest.get('stage', 'none')} {latest.get('result', '')}. "
           f"Handoff complete = {handoff.get('complete', 'pending')}.")
@@ -209,48 +232,49 @@ def show(label, work, pid):
         print(f"  Worker snapshot {stamp:%F %T %Z}, completed={q['completed']}, "
               f"active {choices(q['active'])}, ready {choices(q['ready'])}, "
               f"failures={q['failures']}, review={q['review']}.")
+        if label == "P3" and any(q["ready"].values()):
+            print("  Last queue sample", {k: round(q[k], 2) for k in (
+                "io_stall_percent", "iowait_percent", "memory_stall_percent",
+                "swap_bytes_per_second") if q.get(k) is not None})
+    if label == "P3" and "eligible" in latest.get("counts", {}):
+        print("  Eligible P3 runs =", latest["counts"]["eligible"])
     fail = work / "failures/latest.json"
     if fail.is_file() and fail.stat().st_mtime_ns > max((s[2] for s in files.values() if s), default=0):
         f = read(fail)
         print("  Last recorded failure", f.get("stage"), f.get("counts", {}))
-    return {p: sig for p, sig in files.items() if p.name != "progress.json"}
 
 
-def main(base=BASE, proc=PROC):
-    base = base.resolve()
-    runner = base.with_name(base.name + "-p3")
-    original, extra = base / "work", runner / "work"
-    if not original.is_dir():
-        raise SystemExit("Original RF1 work directory unavailable on this host.")
-    paths = {"parent project": original / "project.lock", "parent derivatives": base / "derivatives/.denoising.lock"}
-    start = time.monotonic()
-    coords, fsl, previous, opened, helpers = sample(proc, base, runner)
-    initial_files = show("P0–P2", original, coords.get(base))
-    p3pid = coords.get(runner)
-    print("P3 initially", p3_phase(extra, p3pid, kernel_locks(proc, paths), proc), flush=True)
-    print("Sampling the parent process tree for 20 seconds ...", flush=True)
-    initial_open = opened.copy()
+def summarize(label, root, proc, samples, before):
+    """Keep the two trees separate, including during preparation before progress.json exists."""
+    pid = samples[-1][0].get(root)
+    work = root / "work"
+    after = records(work)
+    show(label, work, pid, after)
+    initial_open = samples[0][2][root][1]
+    previous, opened, helpers = {}, set(), set()
     deltas = {"coordinator": Counter(), "sampled helpers": Counter()}
-    for _ in range(5):
-        time.sleep(4)
-        coords, fsl, current, files, children = sample(proc, base, runner)
+    for coords, _, trees in samples:
+        current, files, children = trees[root]
         for key in current.keys() & previous.keys():
-            delta = deltas["coordinator" if key[0] == coords.get(base) else "sampled helpers"]
+            delta = deltas["coordinator" if key[0] == coords.get(root) else "sampled helpers"]
             for field in current[key].keys() & previous[key].keys():
                 delta[field] += max(0, current[key][field] - previous[key][field])
         previous = current
         opened.update(files)
         helpers.update(children)
-    seconds = time.monotonic() - start
-    print(f"Observed {seconds:.0f} seconds.")
-    final_files = show("P0–P2", original, coords.get(base))
-    changed = sorted(p.name for p, sig in final_files.items() if sig and sig != initial_files.get(p))
-    print("  Handoff files created or updated =", ", ".join(changed) or "none in this sample")
+    changed = sorted(p.name for p, sig in after[3].items()
+                     if p.name != "progress.json" and sig and sig != before[3].get(p))
+    if changed:
+        print("  Handoff files created or updated =", ", ".join(changed))
+    if pid is None and not any(deltas.values()) and not changed:
+        return
+    tree = "Parent" if label == "P0–P2" else "P3"
     print("  Newly observed open project paths =", len(opened - initial_open))
-    print("  Parent helper processes seen =", ", ".join(sorted(helpers)) or "none")
+    if helpers:
+        print(f"  {tree} helper processes seen =", ", ".join(sorted(helpers)))
     if any(deltas.values()):
         ticks = sum(d["cpu"] for d in deltas.values())
-        print(f"  Parent tree CPU {ticks / os.sysconf('SC_CLK_TCK'):.2f} CPU-seconds.")
+        print(f"  {tree} tree CPU {ticks / os.sysconf('SC_CLK_TCK'):.2f} CPU-seconds.")
         # Linux can charge waited-for child I/O to its parent. Keep the two
         # counter changes separate instead of adding them into a throughput.
         for role, delta in deltas.items():
@@ -262,24 +286,57 @@ def main(base=BASE, proc=PROC):
                 values.append(f"{label} {amount}")
             print(f"  {role} I/O — " + ", ".join(values) + f", read calls = {delta.get('syscr', 'unavailable')}")
     else:
-        print("  No continuous parent process sample.")
-    p3pid = coords.get(runner)
-    parent_pid = coords.get(base)
-    if parent_pid:
+        print("  No continuous process sample.")
+    if pid:
         try:
-            print("  Parent kernel wait channel =", (proc / str(parent_pid) / "wchan").read_text().strip())
+            print(f"  {tree} kernel wait channel =", (proc / str(pid) / "wchan").read_text().strip())
         except OSError:
             pass
-    if changed:
-        print("  The original coordinator wrote a reporting checkpoint during the sample.")
+    first, last = before[1].get("completed"), after[1].get("completed")
+    if first is not None and last is not None and first != last:
+        print(f"  {tree} queue completion counter changed from {first} to {last}.")
+    elif changed:
+        print(f"  {tree} wrote a reporting checkpoint during the sample.")
     elif opened - initial_open:
-        print("  The parent tree moved through project files during the sample.")
+        print(f"  {tree} opened different project files during the sample.")
     elif any(any(d.values()) for d in deltas.values()):
-        print("  The parent tree showed activity. Its reporting checkpoints stayed at the same timestamps.")
+        print(f"  {tree} showed activity without a new reporting checkpoint.")
     else:
-        print("  This interval showed no measurable forward movement.")
+        print(f"  No measurable {tree} activity during this sample.")
+
+
+def main(base=BASE, proc=PROC):
+    base = base.resolve()
+    runner = base.with_name(base.name + "-p3")
+    original, extra = base / "work", runner / "work"
+    if not original.is_dir():
+        raise SystemExit("Original RF1 work directory unavailable on this host.")
+    paths = {"parent project": original / "project.lock", "parent derivatives": base / "derivatives/.denoising.lock"}
+    start = time.monotonic()
+    before = {root: records(root / "work") for root in (base, runner)}
+    samples = [sample(proc, base, runner)]
+    p3pid = samples[0][0].get(runner)
+    print("P3 initially", p3_phase(extra, p3pid, kernel_locks(proc, paths), proc), flush=True)
+    print("Sampling both process trees for 20 seconds ...", flush=True)
+    for _ in range(5):
+        time.sleep(4)
+        samples.append(sample(proc, base, runner))
+    print(f"Observed {time.monotonic() - start:.0f} seconds.")
+    coords, fsl, _ = samples[-1]
+    p3pid = coords.get(runner)
     print("P3 now", p3_phase(extra, p3pid, kernel_locks(proc, paths), proc))
-    show("P3", extra, p3pid)
+    if p3pid:
+        try:
+            args = (proc / str(p3pid) / "cmdline").read_bytes().split(b"\0")
+            print("  Live P3 command includes --overlap =", b"--overlap" in args)
+        except OSError:
+            pass
+    log = p3_log(extra, p3pid, proc)
+    if log and (sig := signature(log)):
+        stamp = datetime.fromtimestamp(sig[2] / 1e9).astimezone()
+        print(f"  Last P3 log write {stamp:%F %T %Z}.")
+    summarize("P3", runner, proc, samples, before[runner])
+    summarize("P0–P2", base, proc, samples, before[base])
     print("FSL processes by visible ancestry at the final sample")
     for name, key in (("P0–P2", base), ("P3", runner), ("Outside these visible trees", None)):
         print(f"  {name}  {choices(fsl[key])}")

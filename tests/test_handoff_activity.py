@@ -88,8 +88,57 @@ def test_p3_log_reports_preflight_pilot_failure_and_completion(tmp_path):
     with log.open("a") as f:
         f.write('\nTraceback (most recent call last):\n')
     assert activity.p3_phase(tmp_path, None, {}) == "error in latest launch"
+    with log.open("a") as f:
+        f.write('  File "/private/code/p3.py", line 76, in prepare\nValueError: private-path\n')
+    assert activity.p3_phase(tmp_path, None, {}) == "error in latest launch (p3.py line 76)"
     log.write_text("Reports private-directory\n")
     assert activity.p3_phase(tmp_path, None, {}) == "finished reporting"
     log.write_text("Independent P3 fits finished. Joining the parent handoff.\nWaiting for the parent\n")
     locks = {("parent project", 202): "waiting"}
     assert "finished independent fits" in activity.p3_phase(tmp_path, 202, locks, tmp_path / "proc")
+
+
+def test_overlap_before_plan_shows_its_own_io_without_exposing_inputs(tmp_path, monkeypatch, capsys):
+    base, runner, proc = (tmp_path / s for s in ("rf1", "rf1-p3", "proc"))
+    (base / "work").mkdir(parents=True)
+    (runner / "work").mkdir(parents=True)
+    log = runner / "work/time-p3-1.log"
+    log.write_text("Checking parent cohort, source fingerprints and smoothing evidence\n")
+    pid = proc / "201"
+    (pid / "fd").mkdir(parents=True)
+    (pid / "cwd").symlink_to(runner)
+    (pid / "cmdline").write_bytes(b"python\0code/workflow.py\0p3\0--overlap\0")
+    (pid / "fd/1").symlink_to(log)
+    (pid / "io").write_text("rchar: 0\nread_bytes: 0\nsyscr: 0\n")
+    write_stat(pid, "python", 1)
+    clock = [0]
+
+    def sleep(seconds):
+        clock[0] += seconds
+        if clock[0] == 8:
+            (pid / "io").write_text("rchar: 5242880\nread_bytes: 2097152\nsyscr: 17\n")
+            write_stat(pid, "python", 1, os.sysconf("SC_CLK_TCK") * 2)
+            (pid / "fd/5").symlink_to(base / "private-name")
+            log.write_text("Audited 300 runs\n")
+
+    monkeypatch.setattr(activity, "time", SimpleNamespace(monotonic=lambda: clock[0], sleep=sleep))
+    activity.main(base, proc)
+    out = capsys.readouterr().out
+    assert "P3 initially checking parent inputs" in out
+    assert "P3 now auditing P3 eligibility (300)" in out and "includes --overlap = True" in out
+    assert "P3 tree CPU 2.00" in out and "Reads including cache 5.00 MiB" in out
+    assert "Storage reads 2.00 MiB" in out and "read calls = 17" in out
+    assert "P3 opened different project files" in out and "private-name" not in out
+    assert "Parent tree CPU" not in out
+
+
+def test_empty_queues_and_product_verification_have_distinct_phases(tmp_path):
+    log = tmp_path / "time-p3-1.log"
+    log.write_text('{"active":{},"ready":{"other":20},"pilot":false}\n')
+    assert "pending jobs" in activity.p3_phase(tmp_path, 2, {})
+    log.write_text('{"active":{},"ready":{"other":0},"pilot":false}\n')
+    assert "drained" in activity.p3_phase(tmp_path, 2, {})
+    log.write_text("Verified product receipts 250 of 420\n")
+    assert "250 / 420" in activity.p3_phase(tmp_path, 2, {})
+    log.write_text("Waiting for parent spatial receipts 7\n")
+    assert "remaining spatial receipts (7)" in activity.p3_phase(tmp_path, 2, {})
