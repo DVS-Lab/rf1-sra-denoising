@@ -6,7 +6,9 @@ these differences vary with age and whether they recur across paradigms or
 visits. The production workflow constructs the measurements for these
 questions. A separate [preliminary analysis](p01-group.md) estimates the
 paired P1 minus P0 change in the bilateral nucleus accumbens for each
-measure. Age and reliability remain outside this comparison.
+measure. A [follow-up](p01-followup.md) tests the association of this
+signed change with age and generates three-pipeline descriptive maps.
+Neither analysis tests reliability or within-person aging.
 
 The study brief identifies two motivations.
 

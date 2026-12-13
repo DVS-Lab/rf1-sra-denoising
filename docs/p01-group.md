@@ -7,6 +7,11 @@ The estimand is the mean within-participant change in the reward contrast,
 A positive change indicates a larger signed contrast with aCompCor.
 Its direction does not establish the validity of either pipeline.
 
+The [completed aggregate report](../reports/p01-group.html) is archived
+in Git. Open it locally in a browser. It includes nine group slices and
+aggregate statistics. The image volumes and visit-level inputs remain
+outside Git.
+
 ## Run once on Linux2
 
 Use an FSL-enabled terminal anywhere on Linux2. The original frozen checkout
@@ -109,5 +114,6 @@ There is **no voxelwise significance test or whole-brain correction**.
 Map coverage can differ from the ROI sample. Do not infer the bilateral
 estimate by averaging a displayed group image.
 
-All group files remain outside the Git records and aggregate publisher.
-The original and P3 workflows run independently of this analysis.
+This command publishes nothing. The optional [follow-up](p01-followup.md)
+can independently reproduce and publish the reviewed original HTML.
+The original and P3 workflows run independently of these analyses.

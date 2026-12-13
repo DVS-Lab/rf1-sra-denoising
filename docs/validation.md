@@ -9,7 +9,7 @@ real cohort.
 
 | Check | Local result | Scope |
 |---|---|---|
-| `make test` | 141 passed, shell syntax passed | Synthetic tests of discovery, source decisions, EVs, variants, smoothing, provenance, resources, matching, recovery, P3, reporting, group comparisons and publication. The atlas test skips if the FSL atlas is absent |
+| `make test` | 145 passed, shell syntax passed | Synthetic tests of discovery, source decisions, EVs, variants, smoothing, provenance, resources, matching, recovery, P3, reporting, group comparisons and publication. The atlas test skips if the FSL atlas is absent |
 | FSL 6.0.7.19 `feat_model` | 8 designs passed | Four tasks with optional EVs present and absent |
 | FSL 6.0.7.19 FEAT | 6 L1 fits passed | Doors, Social Doors and two runs of each partner task |
 | FSL 6.0.7.19 GFEAT | 3 fixed-effects fits passed | All three measures, including selected child geometry, input stacks and weighted estimates |
@@ -44,6 +44,18 @@ provisional and completed reports. The workflow at `8589238` also supplied
 real synthetic FEAT receipts for the Combined Doors extraction check.
 The installed FSL 1 mm Harvard–Oxford 25% maximum-probability map yielded
 35 left and 31 right accumbens voxels on the RF1 grid.
+
+## Age and matched P2 follow-up
+
+Independent Statsmodels HC3 fits reproduced the slope, standard error,
+normal-reference p-value and interval for five synthetic age samples.
+The follow-up exercised the actual RF1 grid with generated images and
+the frozen workflow modules at `8589238`. It reproduced the HTML from
+`05db40c` byte for byte, preserved P0/P1 membership when P2 was missing,
+and recovered the specified P2 differences. A two-person synthetic
+report was correctly blocked from publication. An isolated temporary
+Git remote confirmed that a staged unrelated file stays local, a
+second identical submission adds nothing and replacements are rejected.
 
 ## P3 follow-up
 

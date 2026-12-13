@@ -230,6 +230,8 @@ Run the [preliminary group comparison](p01-group.md) to estimate paired
 reward changes in the bilateral nucleus accumbens, check coverage and
 inspect whole-brain group means and differences for the three measures.
 It uses the original fits and is independent of the P3 checkout.
+The [age and P2 follow-up](p01-followup.md) tests whether the paired
+accumbens change varies with age and displays three matched pipelines.
 
 ### Inspect matched P0/P1 maps privately
 

@@ -343,6 +343,16 @@ def test_pair_viewer_single_run_receipts_and_linked_slices(tmp_path, task):
         viewer["maps"](markers, "cope")
 
 
+def test_only_reviewed_html_is_permitted():
+    report = (Path(__file__).parents[1] / records.GROUP_REPORT).read_bytes().decode("utf-8")
+    records.inspect_file(records.GROUP_REPORT, report)
+    for extra in (" ", "<!-- unrelated notes -->", "<script></script>"):
+        with pytest.raises(ValueError, match="Unexpected group report"):
+            records.inspect_file(records.GROUP_REPORT, report + extra)
+    with pytest.raises(ValueError):
+        records.inspect_file("reports/other.html", report)
+
+
 def test_coverage_before_seal_reports_only_safe_step(tmp_path, capsys):
     helper = runpy.run_path(str(Path(__file__).parents[1] / "docs/coverage.py"))
     log = tmp_path / "time-p3-1.log"

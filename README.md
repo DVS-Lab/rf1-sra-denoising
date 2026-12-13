@@ -62,6 +62,11 @@ summarizes the primary comparison independently of the P3 follow-up.
 The optional [P0/P1 group analysis](docs/p01-group.md) compares each
 reward measure in the bilateral nucleus accumbens and creates a private
 report and descriptive group maps from existing paired fits.
+Open the [reviewed group HTML](reports/p01-group.html) from a local
+checkout in a browser to see the aggregate tables and nine group slices.
+The report is self-contained. Its exact content is pinned in the privacy check.
+The [age and P2 follow-up](docs/p01-followup.md) estimates age slopes
+of the P1 minus P0 change and displays matched P0, P1 and P2 group maps.
 The [private map viewer](docs/linux2-runbook.md#inspect-matched-p0p1-maps-privately)
 displays linked P0 and P1 slices for one matched visit and measure at a time.
 
