@@ -10,14 +10,16 @@ from pathlib import Path
 
 from common import WORK, TASKS, MEASURES, PIPES, current, digest, encode, git, read, write
 
-STAGES = {"doctor", "preflight", "pilot", "full", "check", "smoothing", "l1", "l2", "tests"}
+STAGES = {"doctor", "preflight", "pilot", "full", "check", "smoothing", "l1", "l2", "tests",
+          "p3_preflight", "p3_pilot", "p3"}
 COUNTS = {"discovered", "approved", "eligible", "participants", "visits", "failures",
           "generated", "reuse", "passthrough", "fsl_design_checks", "fsl_l1_checks",
           "fsl_l2_checks", "missing_smoothing", "failed_l1", "failed_l2", "failed_smoothing",
           "dependency_error", "storage_error", "validation_error", "tool_error", "workflow_error", "outside_band", "l1", "l2", "p01",
           "all_four", "partial_doors", "single_run", "fewer_than_six", "tests_passed",
           "cpu_percent", "peak_workers", "elapsed_seconds", "peak_worker_mib",
-          "new_l1", "new_l2", "new_smoothing", "validated_existing",
+          "new_l1", "new_l2", "new_smoothing", "validated_existing", "unavailable_parent_l2",
+          "parent_smoothing", "parent_l1", "parent_l2",
           "matched_l1_p01", "matched_l1_all_four", "review", "ineligible", "disk_gib", "worker_seconds", "jobs_per_hour"}
 COUNTS.update(f"{stage}_{name}_{p[:2]}" for stage, names in (("planned", TASKS),
               ("l1", TASKS), ("reward", MEASURES)) for name in names for p in PIPES)

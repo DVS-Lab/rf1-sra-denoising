@@ -43,6 +43,60 @@ cd /ZPOOL/data/projects/rf1-sra-denoising
 source code/project_config.sh
 ```
 
+### Queue P3 after an existing P0–P2 run
+
+Paste this block in a Linux2 Bash shell from any directory. The original
+checkout must already have sealed its plan. This selects that plan at
+submission time, starts a detached process in a sibling checkout and prints
+the private log. You can log out while it waits for the current run.
+
+```bash
+(
+  set -e
+  umask 077
+  base=/ZPOOL/data/projects/rf1-sra-denoising
+  runner="${base}-p3"
+  if [[ ! -d "$runner/.git" ]]; then
+    git clone --branch main https://github.com/DVS-Lab/rf1-sra-denoising.git "$runner"
+  fi
+  cd "$runner"
+  if [[ ! -f code/launch_p3.sh ]]; then
+    mkdir -p work
+    flock -n work/project.lock git pull --ff-only origin main
+  fi
+  plan=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["plan"])' "$base/work/current.json")
+  bash code/launch_p3.sh "$base/work/$plan" --jobs auto
+)
+```
+
+You can also supply the absolute plan directory printed by the original run.
+The launcher uses the existing parent Python environment. After the original
+coordinator and its workers release both locks, it requires a final full-run
+report and reads the validated spatial, L1 and L2 receipts. A terminal
+partial run contributes its successful outputs. An interrupted run with
+only a pilot report stops the follow-up with a message in its launch log.
+
+P3 uses the frozen acquisitions, approval decisions, task EVs, common
+nuisance columns and validated spatial images. It audits the WM and CSF
+components, records per-run eligibility and fits only P3 L1s and P3 fixed
+effects. The pilot measures P3 resource use before the queue expands. The
+automatic budget uses CPU, available RAM, scratch space and I/O pressure.
+The parent checkout and derivative directories supply inputs throughout
+the follow-up.
+
+The sibling's `work/current.json` and `latest-handoff.json` point to the
+combined handoff. `all_four-L1.tsv` and `all_four-reward.tsv` require the
+same runs across variants. If a multi-run subset would require a new
+P0–P2 fixed-effects fit, `unavailable-parent-L2.tsv` records that subset
+and the four-way reward table omits it. `summary.json` counts imported
+parent fits separately from newly fitted P3 jobs. For progress use
+`bash code/run_logged.sh status` in the sibling checkout.
+
+Submitting the same plan again while queued reports the existing
+submission. After a stop, submitting again validates completed P3 receipts
+and runs pending jobs. For a reviewed, unmarked P3 failure, add the
+appropriate `--retry JOB_ID` to the P3 launcher as in section 4.
+
 ## 2. Verify the environment or stop after preflight
 
 The launcher honors the existing FSL environment. `FSLDIR` must identify the

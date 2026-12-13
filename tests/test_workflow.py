@@ -1,5 +1,9 @@
 """Portable coordinator and privacy tests. All run identities are synthetic."""
 import csv
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
+from copy import deepcopy
+from threading import Event
 from types import SimpleNamespace
 
 import pytest
@@ -9,6 +13,7 @@ from common import PIPES, digest, group, read, rid, write
 import handoff
 import jobs
 import membership
+import p3
 import preflight
 import records
 import scheduler
@@ -175,6 +180,125 @@ def test_queue_and_handoff(tmp_path, monkeypatch):
     assert read(q.folder / "latest-handoff.json")["complete"]
     with pytest.raises(ValueError, match="Inconsistent"):
         scheduler.identical([{"result": {"mask": x}} for x in (1, 2)], ("mask",))
+
+
+def fit_fixture(queue):
+    """Write sealed sentinel products through the normal scheduler and handoff."""
+    dispatched = []
+
+    def start(job):
+        dispatched.append((job.stage, job.pipeline))
+        job.output.mkdir(parents=True)
+        product = job.output / "sentinel"
+        product.write_text(job.key)
+        result = dict(mask_sha256="mask", mean_func_sha256="mean", task_design_sha256="task",
+                      rank=1, dof=10, **dict.fromkeys(handoff.PATHS, str(product)))
+        if job.stage == "smoothing":
+            result.update(status="reuse", outside_band=False, before={}, after={}, bold=str(product))
+        marker = dict(job.identity, marker=str(job.marker), plan=queue.plan["id"],
+                      revision=queue.plan["revision"], rendered=None, result=result,
+                      parents=[m["marker"] for m in job.parents], products=common.freeze([product]))
+        marker["seal"] = digest(marker)
+        write(job.marker, marker)
+        queue.finish(job, marker, dict(status="complete", fresh=True))
+
+    queue.start = start
+    queue.phase(membership.partition(queue.plan["rows"]), False)
+    handoff.verify_integrity(queue)
+    return dispatched, handoff.report(queue, True)
+
+
+@pytest.fixture
+def completed_parent(tmp_path, monkeypatch):
+    base = tmp_path / "base"
+    monkeypatch.setattr(scheduler, "WORK", base / "work")
+    original = plan(base, [row(run=str(n), pipes=PIPES[:3]) for n in (1, 2, 3)])
+    budget = SimpleNamespace(snapshot=lambda: dict(cpu_percent=10), capacity=lambda *a:
+                             dict(smoothing=1, l1=1, l2=1))
+    queue = scheduler.Queue(original, workflow.arguments(["run"]), (), budget)
+    write(queue.folder / "plan.json", original)
+    write(queue.folder / "seal.json", dict(sha256=digest(original)))
+    _, counts = fit_fixture(queue)
+    records.save(queue.folder, original["revision"], "pilot", "passed", counts)
+    with pytest.raises(ValueError, match="no final full-run report"):
+        p3.ParentFits(queue.folder, original)
+    records.save(queue.folder, original["revision"], "full", "passed", counts)
+    return queue
+
+
+@pytest.mark.parametrize("eligible,matched,missing_l2", [(3, 1, 0), (2, 0, 3), (1, 1, 0), (0, 0, 0)])
+def test_p3_reuses_parent_and_requires_exact_membership(tmp_path, monkeypatch, completed_parent,
+                                                        eligible, matched, missing_l2):
+    base = completed_parent
+    baseline = p3.ParentFits(base.folder, base.plan)
+    parent_files = common.freeze(p for p in base.folder.parent.parent.rglob("*") if p.is_file())
+    runner = tmp_path / "p3"
+    rows = deepcopy(base.plan["rows"])
+    for r in rows[:eligible]:
+        r["eligible"].append(PIPES[3])
+        r["nuisance"]["variants"][PIPES[3]] = r["nuisance"]["variants"][PIPES[0]]
+    child = dict(plan(runner, rows), id="b" * 16, parent=baseline.lineage)
+    monkeypatch.setattr(scheduler, "WORK", runner / "work")
+    args = workflow.arguments(["p3", "--base-plan", str(base.folder)])
+    queue = scheduler.Queue(child, args, (), base.budget, baseline=baseline)
+    with pytest.raises(ValueError, match="Only P3"):
+        queue.enqueue(jobs.smooth_job(child, rows[0]))
+    with pytest.raises(ValueError, match="Only P3"):
+        queue.enqueue(jobs.l1_job(child, rows[0], PIPES[2], base.smooth[rows[0]["id"]]))
+    dispatched, counts = fit_fixture(queue)
+    assert dispatched == [("l1", PIPES[3])] * eligible + [("l2", PIPES[3])] * (eligible >= 2)
+    assert (counts["parent_smoothing"], counts["parent_l1"], counts["parent_l2"]) == (3, 9, 3)
+    assert counts["matched_l1_all_four"] == eligible
+    assert counts["all_four"] == matched and counts["p01"] == 1
+    assert counts["unavailable_parent_l2"] == missing_l2
+    assert len(list(p3.entries(queue.history / "unavailable-parent-L2.tsv"))) == missing_l2
+    assert len(list(p3.entries(queue.history / "all_four-reward.tsv"))) == 4 * matched
+    common.verify(parent_files)
+    records.validate(dict(stage="p3", result="passed", revision=child["revision"], counts=counts))
+
+
+def test_p3_rejects_broken_parent_lineage(completed_parent):
+    base = completed_parent
+    baseline = p3.ParentFits(base.folder, base.plan)
+    row = base.plan["rows"][0]
+    job = jobs.l1_job(base.plan, row, PIPES[0], base.smooth[row["id"]])
+    marker = read(job.marker)
+    marker["parents"] = []
+    marker["seal"] = digest({k: v for k, v in marker.items() if k != "seal"})
+    write(job.marker, marker)
+    with pytest.raises(ValueError, match="disagrees with its frozen job"):
+        baseline.seed(base, base.plan["rows"])
+
+
+def test_p3_waits_for_both_parent_locks(completed_parent, monkeypatch):
+    from pathlib import Path
+    base = completed_parent
+    project_lock = base.folder.parent / "project.lock"
+    output_lock = Path(base.plan["roots"]["output"]) / ".denoising.lock"
+    attempts = {path: Event() for path in (project_lock, output_lock)}
+
+    def observed_lock(path, *, wait):
+        assert wait
+        attempts[path].set()
+        return common.lock(path, wait=wait)
+
+    def follow():
+        with ExitStack() as held:
+            _, parent, fds = p3.wait_for_parent(base.folder, held)
+            assert len(fds) == 2
+            for path in attempts:
+                with pytest.raises(RuntimeError, match="Already in use"), common.lock(path):
+                    pass
+            return parent["id"]
+
+    monkeypatch.setattr(p3, "lock", observed_lock)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with common.lock(output_lock):
+            with common.lock(project_lock):
+                waiting = pool.submit(follow)
+                assert attempts[project_lock].wait(5) and not waiting.done()
+            assert attempts[output_lock].wait(5) and not waiting.done()
+        assert waiting.result(timeout=5) == base.plan["id"]
 
 
 def test_cli_live_limit_and_retries():

@@ -254,7 +254,7 @@ def _save(path, data):
             stream.write(data)
 
 
-def _inspect(row, roots, nvols):
+def _inspect(row, roots, nvols, historical=None):
     tsv = row["confounds"]
     sidecar = row.get("confounds_json")
     common, available, names, base, tissue, invalid, missing, digest = _read(tsv, nvols)
@@ -272,7 +272,7 @@ def _inspect(row, roots, nvols):
                  valid_literal_count=sum(c in tissue for c in LITERAL), components=components,
                  fewer_than_six=sum(c in available for c in LITERAL) < 6,
                  json_status=status, invalid=invalid, fmriprep_version=row.get("fmriprep_version", "unknown"),
-                 historical=_history(row, roots, base, tissue))
+                 historical=_history(row, roots, base, tissue) if historical is None else historical)
     return common, base, tissue, missing, digest, audit
 
 
@@ -284,7 +284,7 @@ def audit_only(row, roots):
     return dict(audit=audit, variants={}, issues={})
 
 
-def prepare(row, directory, roots):
+def prepare(row, directory, roots, *, pipelines=PIPES, historical=None):
     """Write matrices once to a unique run directory and verify their common block."""
     directory = Path(directory).resolve()
     if any(directory.is_relative_to(Path(roots[k]).resolve()) for k in (
@@ -300,7 +300,7 @@ def prepare(row, directory, roots):
            for m in row.get("acquisition", [])):
         raise ValueError("BIDS sidecar and preprocessed header disagree on TR")
     sidecar = row.get("confounds_json")
-    common, base, tissue, missing, digest, audit = _inspect(row, roots, int(row["nvols"]))
+    common, base, tissue, missing, digest, audit = _inspect(row, roots, int(row["nvols"]), historical)
     components, status = audit["components"], audit["json_status"]
     selected, issues = _selections(components, tissue, status)
     common_hash = hashlib.sha256(base.astype("<f8").tobytes()).hexdigest()
@@ -308,6 +308,8 @@ def prepare(row, directory, roots):
     directory.mkdir(parents=True, exist_ok=True)
     variants = {}
     for pipeline, extra in selected.items():
+        if pipeline not in pipelines:
+            continue
         columns = extra + common
         matrix = np.column_stack([*(tissue[c] for c in extra), base])
         target = directory / (pipeline + ".tsv")
@@ -325,7 +327,8 @@ def prepare(row, directory, roots):
                     json_status=status)
         _save(Path(info["sidecar"]), (encode(info) + "\n").encode())
         variants[pipeline] = info
-    return dict(variants=variants, issues=issues, audit=audit)
+    return dict(variants=variants, issues={p: issue for p, issue in issues.items() if p in pipelines},
+                audit=audit)
 
 
 def audit_summary(rows):

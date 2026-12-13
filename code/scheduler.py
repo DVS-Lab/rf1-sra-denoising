@@ -53,8 +53,12 @@ def identical(markers, fields):
 
 
 class Queue:
-    def __init__(self, plan, args, fds, budget):
+    def __init__(self, plan, args, fds, budget, baseline=None):
         self.plan, self.args, self.fds, self.budget = plan, args, fds, budget
+        if ("parent" in plan) != (baseline is not None):
+            raise ValueError("P3 follow-up requires its parent receipt index")
+        self.baseline = baseline
+        self.unavailable_parent_l2 = []
         self.folder = WORK / plan["id"]
         self.started = time.monotonic()
         self.history = self.folder / "runs" / str(time.time_ns())
@@ -77,6 +81,8 @@ class Queue:
         self.status[key].update(status="failed", error="CrossPipelineMismatch")
 
     def enqueue(self, job):
+        if self.baseline is not None and (job.stage not in ("l1", "l2") or job.pipeline != PIPES[3]):
+            raise ValueError("Only P3 FEAT jobs may enter the follow-up queue")
         if job.key in self.seen:
             raise RuntimeError("Duplicate job")
         self.seen.add(job.key)
@@ -202,12 +208,16 @@ class Queue:
                 identical(markers, ("mask_sha256", "mean_func_sha256", "task_design_sha256"))
             except ValueError:
                 # A changed common input is not attributable to any one pipeline.
-                # Quarantine all variants of this run, retaining the files for review.
+                # In a follow-up, isolate the addition from the validated parent.
                 self.quarantined.add(row["id"])
                 for p in row["eligible"]:
+                    if self.baseline is not None and p != PIPES[3]:
+                        continue
                     if (row["id"], p) in self.l1:
                         self.quarantine(self.l1.pop((row["id"], p)))
                 for key, fitted in list(self.l2.items()):
+                    if self.baseline is not None and key[1] != PIPES[3]:
+                        continue
                     if any(m["marker"] in fitted["parents"] for m in markers):
                         self.quarantine(self.l2.pop(key))
         estimates, partial = membership.sets(rows, self.l1)
@@ -219,6 +229,10 @@ class Queue:
             elif est["pipeline"] not in PIPES[:2]:
                 continue
             if self.args.through == "l2" and est["analysis_level"] == "L2":
+                if self.baseline is not None and est["pipeline"] != PIPES[3]:
+                    if (est["membership"], est["pipeline"]) not in self.l2:
+                        self.unavailable_parent_l2.append(est)
+                    continue
                 job = jobs.l2_job(self.plan, est, self.l1)
                 if job.key not in self.seen:
                     self.enqueue(job)
@@ -239,6 +253,15 @@ class Queue:
     def phase(self, groups, pilot):
         self.pilot, self.groups = pilot, groups
         for k, rows in groups.items():
+            if self.baseline is not None:
+                self.baseline.seed(self, rows)
+                targets = [r for r in rows if PIPES[3] in r["eligible"]]
+                self.waiting[k], self.primary_waiting[k] = len(targets), -1
+                for r in targets:
+                    self.enqueue(jobs.l1_job(self.plan, r, PIPES[3], self.smooth[r["id"]]))
+                if not targets:
+                    self.plan_l2(rows)
+                continue
             self.waiting[k] = sum(len(r["eligible"]) for r in rows)
             self.primary_waiting[k] = sum(p in PIPES[:2] for r in rows for p in r["eligible"])
             for row in rows:
@@ -287,6 +310,8 @@ class Queue:
                 identical([self.l2[k] for k in keys], ("mask_sha256",))
             except ValueError:
                 for key in keys:
+                    if self.baseline is not None and key[1] != PIPES[3]:
+                        continue
                     self.quarantine(self.l2.pop(key))
         write(self.history / "status.json", self.status)
 

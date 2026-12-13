@@ -56,6 +56,8 @@ def report(queue, final):
     for meta in queue.status.values():
         if meta["status"] == "complete":
             counts["new_" + meta["stage"] if meta.get("fresh") else "validated_existing"] += 1
+            if "parent_plan" in meta:
+                counts["parent_" + meta["stage"]] += 1
     counts["l1"], counts["l2"] = len(queue.l1), len(queue.l2)
     counts.update("failed_" + queue.status[key]["stage"] for key in queue.failures)
     root = Path(plan["roots"]["output"])
@@ -75,8 +77,11 @@ def report(queue, final):
                      smoothing=status or ("pending" if r["eligible"] else "ineligible"))
         for p in PIPES:
             entry = queue.l1.get((key, p))
+            absent = "pending" if p in r["eligible"] else "ineligible"
+            if final and "parent" in plan and p in PIPES[:3] and p in r["eligible"]:
+                absent = "unavailable_in_parent"
             state[p] = queue.status.get(f"l1-{p[:2]}-{key}", {}).get(
-                "status", "pending" if p in r["eligible"] else "ineligible")
+                "status", absent)
             if entry is None:
                 continue
             counts[f"l1_{r['task']}_{p[:2]}"] += 1
@@ -94,6 +99,9 @@ def report(queue, final):
     table(folder / "smoothing.tsv", smooth, ("id", "marker", "status", "bold", "before", "after"))
     table(folder / "L1.tsv", runs, RUN + PATHS)
     table(folder / "L2-plan.tsv", queue.planned, LEVEL2)
+    if "parent" in plan:
+        table(folder / "unavailable-parent-L2.tsv", queue.unavailable_parent_l2, LEVEL2)
+        counts["unavailable_parent_l2"] = len(queue.unavailable_parent_l2)
     table(folder / "partial-doors.tsv", queue.partial, ("subject", "session", "pipeline",
                                                       "scope", "missing_tasks", "available_l1"))
     counts["partial_doors"] = sum(p["scope"] == "variant" for p in queue.partial)

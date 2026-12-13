@@ -12,6 +12,7 @@ the same coordinator, private logs, source checks, locks and resource budget.
 | `launch` | Preflight followed by gated production |
 | `pilot` | Run only the representative groups from the current frozen plan |
 | `run` | Validate or finish the pilot and continue all eligible work |
+| `bash code/launch_p3.sh /path/to/parent/work/PLAN --jobs auto` | Queue P3 in a sibling checkout, import completed parent receipts and export a matched handoff |
 | `smoothing`, `run_smoothing.sh` | Verify or create only the shared spatial inputs |
 | `l1`, `L1stats.sh`, `run_L1stats.sh` | Require verified smoothing, fit runs and construct an L2 plan |
 | `build_L2_manifest.py` | Validate existing smoothing and L1 outputs, write the L2 plan without fitting it |

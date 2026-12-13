@@ -106,20 +106,20 @@ def safe_child(base, *parts):
 
 
 @contextmanager
-def lock(path):
+def lock(path, *, wait=False):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.is_symlink():
         raise ValueError("Refusing symlink lock")
     with path.open("a") as handle:
         try:
-            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(handle, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as e:
             raise RuntimeError(f"Already in use: {path}") from e
         yield handle.fileno()
 
 
-def roots():
+def roots(source=None):
     up = os.getenv("RF1_SRA_UPSTREAM_ROOT", "/ZPOOL/data/projects/rf1-sra-linux2")
     values = dict(upstream=up, bids=os.getenv("BIDS_ROOT", f"{up}/bids"),
                   fmriprep=os.getenv("FMRIPREP_ROOT", f"{up}/derivatives/fmriprep"),
@@ -129,6 +129,9 @@ def roots():
                   cache=str(WORK / "verified"))
     for name in REPOS[1:]:
         values[name] = os.getenv(name.upper() + "_ROOT", f"/ZPOOL/data/projects/rf1-sra-{name}")
+    if source is not None:
+        for key in (*REPOS, "bids", "fmriprep", "exclusions", "scratch"):
+            values[key] = source[key]
     for name, value in values.items():
         if not value or not Path(value).is_absolute():
             raise ValueError(f"Require absolute {name} root")

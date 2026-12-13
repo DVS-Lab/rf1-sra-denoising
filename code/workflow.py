@@ -13,7 +13,7 @@ import shutil
 import sys
 import time
 
-from common import (GIB, WORK, current, git, load_plan, lock,
+from common import (GIB, PIPES, WORK, current, git, load_plan, lock,
                     read, roots, safe_child, single_thread, write)
 
 single_thread()
@@ -31,18 +31,21 @@ def limit(value):
 
 def arguments(argv):
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("command", choices=["doctor", "preflight", "launch", "run", "pilot",
+    p.add_argument("command", choices=["doctor", "preflight", "launch", "run", "pilot", "p3",
                                        "smoothing", "l1", "l2", "check", "status", "limit", "publish"])
     p.add_argument("--jobs", type=limit, default="auto", help="global limit, or live cap with limit")
     p.add_argument("--smooth-jobs", type=int)
     p.add_argument("--l2-jobs", type=int)
     p.add_argument("--reserve-cpu", type=int, default=2)
     p.add_argument("--reserve-gib", type=float, default=12)
+    p.add_argument("--base-plan", type=Path, help="parent plan directory for the P3 follow-up")
     p.add_argument("--stage", choices=["smoothing", "l1", "l2"], default="l2", help="check through stage")
     p.add_argument("--retry", action="append", default=[], metavar="JOB_ID",
                    help="archive and retry this failed/unmarked job only, repeatable")
     args = p.parse_args(argv)
-    if args.retry and args.command not in ("doctor", "run", "pilot", "smoothing", "l1", "l2"):
+    if (args.command == "p3") != (args.base_plan is not None):
+        p.error("p3 requires --base-plan, which applies only to p3")
+    if args.retry and args.command not in ("doctor", "run", "pilot", "smoothing", "l1", "l2", "p3"):
         p.error("--retry requires a processing command for an existing plan")
     args.through = args.command if args.command in ("smoothing", "l1", "l2") else (
         args.stage if args.command == "check" else "l2")
@@ -66,6 +69,8 @@ def disk_guard(plan, queue):
     obs = []
     for stage, collection in (("smoothing", queue.smooth), ("l1", queue.l1), ("l2", queue.l2)):
         for marker in collection.values():
+            if "parent" in plan and (stage == "smoothing" or marker["plan"] != plan["id"]):
+                continue
             d = Path(marker["output"])
             size = sum(p.stat().st_blocks * 512 for p in d.rglob("*") if p.is_file() and not p.is_symlink())
             obs.append((stage, size))
@@ -73,8 +78,9 @@ def disk_guard(plan, queue):
     for stage, size in obs:
         pilot_sum[stage] += size
     expected = plan["storage"]
-    per_job = pilot_sum["l1"] / max(1, len(queue.l1))
-    pending = expected["l1_jobs"] - len(queue.l1)
+    measured_l1 = sum(stage == "l1" for stage, _ in obs)
+    per_job = pilot_sum["l1"] / max(1, measured_l1)
+    pending = expected["l1_jobs"] - measured_l1
     root = Path(plan["roots"]["output"])
     existing = sum(1 for _ in (root / plan["id"] / "fsl").glob("*/*/*/*.feat.complete.json"))
     remaining = max(0, expected["l1_jobs"] - existing)
@@ -87,7 +93,7 @@ def disk_guard(plan, queue):
         raise RuntimeError("Insufficient space for projected full run. See pilot-storage.json")
 
 
-def run(plan, args, fds, budget):
+def run(plan, args, fds, budget, baseline=None):
     from preflight import verify_plan
     import handoff
     import membership
@@ -96,16 +102,18 @@ def run(plan, args, fds, budget):
     groups = membership.partition(plan["rows"])
     selected = {tuple(k) for k in plan["pilot"]}
     pilot = {k: groups[k] for k in groups if k in selected}
-    queue = scheduler.Queue(plan, args, fds, budget)
+    queue = scheduler.Queue(plan, args, fds, budget, baseline=baseline)
     print("Private diagnostics and reports", queue.history, flush=True)
     full = args.command in ("run", "launch", "pilot")
-    if full:
+    if full or (baseline is not None and pilot):
         queue.phase(pilot, True)
         handoff.verify_integrity(queue)
         counts = handoff.report(queue, False)
-        passed = bool(queue.l1) and not queue.failures
+        fitted = any(p == PIPES[3] for _, p in queue.l1) if baseline is not None else bool(queue.l1)
+        passed = fitted and not queue.failures
         pilot_result = ("partial" if queue.reviews else "passed") if passed else "failed"
-        records.save(queue.folder, plan["revision"], "pilot", pilot_result, counts)
+        records.save(queue.folder, plan["revision"], "p3_pilot" if baseline is not None else "pilot",
+                     pilot_result, counts)
         if not passed or args.command == "pilot":
             return int(not passed or bool(queue.reviews))
         disk_guard(plan, queue)
@@ -157,15 +165,27 @@ def main(argv=None):
         write(current() / "limit.json", {"cap": None if args.jobs == "auto" else args.jobs})
         print("Updated live limit", args.jobs)
         return 0
-    paths = roots()
     with ExitStack() as stack:
-        out = Path(paths["output"])
-        fds = (stack.enter_context(lock(safe_child(WORK, "project.lock"))),
-               stack.enter_context(lock(safe_child(out, ".denoising.lock"))))
-        stage = "doctor"
+        project_fd = stack.enter_context(lock(safe_child(WORK, "project.lock")))
+        stage = "p3_preflight" if args.command == "p3" else "doctor"
         try:
             import preflight
             import resources
+            baseline = None
+            parent_fds = ()
+            if args.command == "p3":
+                import p3
+                base, parent, parent_fds = p3.wait_for_parent(args.base_plan, stack)
+                paths = roots(parent["roots"])
+                for dest in (Path(paths["output"]), WORK):
+                    for source in (Path(parent["roots"]["output"]), base.parent):
+                        if dest.is_relative_to(source) or source.is_relative_to(dest):
+                            raise ValueError("P3 work and derivatives must be separate from the parent")
+                baseline = p3.ParentFits(base, parent)
+            else:
+                paths = roots()
+            out = Path(paths["output"])
+            fds = (project_fd, *parent_fds, stack.enter_context(lock(safe_child(out, ".denoising.lock"))))
             tools = preflight.dependencies(paths)
             budget = resources.Budget(paths, args.jobs, args.reserve_cpu, args.reserve_gib,
                                       args.smooth_jobs, args.l2_jobs)
@@ -175,20 +195,25 @@ def main(argv=None):
             print("Resources", json.dumps(snapshot, sort_keys=True), flush=True)
             if args.command == "doctor":
                 return 0
-            stage = "preflight"
-            if args.command in ("preflight", "launch"):
+            stage = "p3_preflight" if baseline is not None else "preflight"
+            if args.command in ("preflight", "launch", "p3"):
                 workers = max(1, min(8, snapshot["usable_cpus"] - args.reserve_cpu,
                                       8 if args.jobs == "auto" else args.jobs,
                                       (snapshot["available_bytes"] - budget.reserve_bytes) // GIB))
-                plan = preflight.preflight(paths, tools, workers, fds)
+                if baseline is not None:
+                    plan = p3.prepare(baseline, paths, tools, workers, fds)
+                else:
+                    plan = preflight.preflight(paths, tools, workers, fds)
                 if args.command == "preflight":
                     return 0
             else:
                 plan = load_plan(current())
+                if "parent" in plan:
+                    raise ValueError("Use the P3 launcher and its original parent plan to resume or validate")
                 preflight.verify_plan(plan, paths, tools)
             stage = "full" if args.command in ("run", "launch") else args.command
             budget.scratch_per_worker = plan["storage"]["scratch_per_worker"]
-            return run(plan, args, fds, budget)
+            return run(plan, args, fds, budget, baseline)
         except Exception as exc:
             record_failure(stage, exc)
             raise

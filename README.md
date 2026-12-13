@@ -37,6 +37,11 @@ For an existing checkout, use [the Linux2 runbook](docs/linux2-runbook.md)
 for fast-forward updates, environment settings, standalone preflight, limits,
 recovery and aggregate publication. Never update an active checkout.
 
+To add P3 to a frozen P0–P2 run, use the
+[P3 follow-up block](docs/linux2-runbook.md#queue-p3-after-an-existing-p0p2-run).
+It waits in a sibling checkout, reuses the original fits and writes the
+matched four-pipeline handoff there.
+
 ```bash
 bash code/run_logged.sh status
 ```

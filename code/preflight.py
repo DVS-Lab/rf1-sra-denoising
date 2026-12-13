@@ -284,6 +284,13 @@ def preflight(roots, tools, workers, fds):
 def verify_plan(plan, roots, tools, rows=None):
     if plan["roots"] != roots or plan["tools"] != tools or plan["code"] != code_state():
         raise ValueError("Changed roots, tools or workflow. Run preflight for a new plan.")
+    verify_inputs(plan, roots, rows)
+    if "parent" in plan:
+        verify(plan["parent"]["files"])
+
+
+def verify_inputs(plan, roots, rows=None):
+    """Recheck frozen sources, governance, spatial evidence, templates and prepared inputs."""
     if digest(scan(roots) if rows is None else rows) != plan["inventory_sha256"]:
         raise ValueError("Inputs, eligibility or inventory changed. Run preflight for a new plan.")
     if candidate_inventory(spatial.index(roots), plan["rows"]) != plan["candidate_inventory"]:

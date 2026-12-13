@@ -1,14 +1,16 @@
 """Use generated signals only. No historical runs participate in testing."""
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import nibabel as nib
 import numpy as np
 import pandas as pd
 import pytest
 
-from common import rid
+from common import freeze, rid, verify
 import MakeConfounds as conf
+import p3
 
 P0, P1, P2, P3 = conf.PIPELINES
 N = 40
@@ -193,3 +195,28 @@ def test_audit_only_never_grants_fit_or_reads_blocked_source(source):
     result = conf.audit_only(row, {})
     assert result["audit"]["valid_literal_count"] == 6
     assert result["audit"]["rows"] == N and not result["variants"]
+
+
+def test_followup_prepares_only_p3_with_the_parents_common_block(source, tmp_path, monkeypatch):
+    row, _, _, _, _ = source
+    original = tmp_path / "original"
+    nuisance = conf.prepare(row, original, {}, pipelines=(P0, P1, P2))
+    event = original / "ev.txt"
+    event.write_text("1 2 1\n")
+    sentinel = freeze(original.iterdir())
+    old = dict(row, id=rid(row), eligible=[P0, P1, P2], nuisance=nuisance, candidate={"status": "missing"},
+               ev={"files": [str(event)]}, prepared=sentinel)
+    baseline = SimpleNamespace(smooth={rid(row): ("receipt", "validated-image", "generated")})
+    monkeypatch.setattr(conf, "_history", lambda *args: pytest.fail("Repeated parent audit"))
+    new = p3.prepare_row(old, tmp_path / "followup", baseline, {})
+    variant = new["nuisance"]["variants"][P3]
+    assert new["prepared"] == {str(event): sentinel[str(event)], **freeze([variant["path"], variant["sidecar"]])}
+    assert {p.name for p in Path(variant["path"]).parent.iterdir()} == {P3 + ".tsv", P3 + ".json"}
+    assert new["eligible"] == [P0, P1, P2, P3] and new["candidate"]["bold"] == "validated-image"
+    assert old["eligible"] == [P0, P1, P2]
+    verify(sentinel)
+    assert p3.prepare_row(old, tmp_path / "missing", SimpleNamespace(smooth={}), {})[
+        "nuisance"]["issues"][P3] == "parent_smoothing_unavailable"
+    nuisance["variants"][P0]["common_sha256"] = "changed"
+    with pytest.raises(ValueError, match="common nuisance"):
+        p3.prepare_row(old, tmp_path / "changed", baseline, {})
