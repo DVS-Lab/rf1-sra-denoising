@@ -90,3 +90,6 @@ def test_p3_log_reports_preflight_pilot_failure_and_completion(tmp_path):
     assert activity.p3_phase(tmp_path, None, {}) == "error in latest launch"
     log.write_text("Reports private-directory\n")
     assert activity.p3_phase(tmp_path, None, {}) == "finished reporting"
+    log.write_text("Independent P3 fits finished. Joining the parent handoff.\nWaiting for the parent\n")
+    locks = {("parent project", 202): "waiting"}
+    assert "finished independent fits" in activity.p3_phase(tmp_path, 202, locks, tmp_path / "proc")

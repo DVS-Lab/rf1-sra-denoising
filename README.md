@@ -39,8 +39,10 @@ recovery and aggregate publication. Never update an active checkout.
 
 To add P3 to a frozen P0–P2 run, use the
 [P3 follow-up block](docs/linux2-runbook.md#queue-p3-after-an-existing-p0p2-run).
-It waits in a sibling checkout, reuses the original fits and writes the
-matched four-pipeline handoff there.
+With `--overlap` it can fit P3 in a sibling checkout while P0–P2 finishes
+verification. It reuses the original fits for the matched four-pipeline
+handoff. An [existing waiting launch](docs/linux2-runbook.md#switch-a-queued-p3-launch-to-overlap)
+can switch before it starts work.
 
 ```bash
 bash code/run_logged.sh status

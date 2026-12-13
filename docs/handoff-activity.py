@@ -160,7 +160,12 @@ def p3_phase(work, pid, locks, proc=PROC):
     if log is None:
         log = max(work.glob("*-p3-*.log"), key=lambda p: p.stat().st_mtime_ns, default=None)
     phase = "submitted" if log else "no submission log"
+    independent_done = False
     prefixes = [("Waiting for the parent", "last logged a wait for the parent"),
+                ("Reading sealed parent smoothing", "checking the original spatial receipts"),
+                ("Waiting for parent spatial", "waiting for remaining spatial receipts"),
+                ("Matching P3 to the final", "matching P3 to the parent"),
+                ("Verified product receipts", "verifying completed products"),
                 ("Dependencies ", "preparing P3"), ("Checking parent cohort", "checking parent inputs"),
                 ("Auditing P3", "auditing P3 eligibility"), ("Audited ", "auditing P3 eligibility"),
                 ("P3 eligible runs", "sealed P3 plan"), ("Private diagnostics", "entered the worker queue"),
@@ -168,6 +173,8 @@ def p3_phase(work, pid, locks, proc=PROC):
     if log:
         with log.open(errors="replace") as stream:
             for line in stream:
+                if line.startswith("Independent P3 fits finished"):
+                    independent_done = True
                 for prefix, label in prefixes:
                     if line.startswith(prefix):
                         phase = label
@@ -179,6 +186,8 @@ def p3_phase(work, pid, locks, proc=PROC):
                     phase = "running P3 pilot" if data["pilot"] else "in P3 full queue or final checks"
     for label in ("parent project", "parent derivatives"):
         if locks.get((label, pid)) == "waiting":
+            if independent_done:
+                return f"finished independent fits and is waiting for the {label} lock to combine results"
             return f"queued and waiting for the {label} lock"
     if phase == "last logged a wait for the parent" and locks.get(("parent project", pid)) == "holding":
         if locks.get(("parent derivatives", pid)) == "holding":

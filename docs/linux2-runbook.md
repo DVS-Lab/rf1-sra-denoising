@@ -48,7 +48,8 @@ source code/project_config.sh
 Paste this block in a Linux2 Bash shell from any directory. The original
 checkout must already have sealed its plan. This selects that plan at
 submission time, starts a detached process in a sibling checkout and prints
-the private log. You can log out while it waits for the current run.
+the private log. The `--overlap` option lets P3 start while P0–P2 finishes.
+For an already queued older launch, use the switch procedure below.
 
 ```bash
 (
@@ -60,21 +61,32 @@ the private log. You can log out while it waits for the current run.
     git clone --branch main https://github.com/DVS-Lab/rf1-sra-denoising.git "$runner"
   fi
   cd "$runner"
-  if [[ ! -f code/launch_p3.sh ]]; then
+  if ! grep -qs -- '--overlap' code/workflow.py; then
     mkdir -p work
     flock -n work/project.lock git pull --ff-only origin main
   fi
   plan=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["plan"])' "$base/work/current.json")
-  bash code/launch_p3.sh "$base/work/$plan" --jobs auto
+  bash code/launch_p3.sh "$base/work/$plan" --jobs auto --overlap
 )
 ```
 
 You can also supply the absolute plan directory printed by the original run.
-The launcher uses the existing parent Python environment. After the original
-coordinator and its workers release both locks, it requires a final full-run
-report and reads the validated spatial, L1 and L2 receipts. A terminal
-partial run contributes its successful outputs. An interrupted run with
-only a pilot report stops the follow-up with a message in its launch log.
+The launcher uses the existing parent Python environment. The overlap
+runner checks the original plan seal and the completion receipts for
+the eligible spatial inputs. If smoothing is still underway, it waits for
+remaining receipts. The P3 pilot checks the new fits against available
+parent fits. P3 then runs its own L1 and fixed effects with the usual
+resource limits. Omit `--overlap` on a first submission to wait for both
+parent locks before preparation. Resume preserves the sealed plan's mode.
+
+Once the independent fits finish, P3 takes both parent locks and checks
+the final full-run report, the spatial seals and exact membership.
+The join can add P3 fixed effects for newly identified matched subsets.
+The run directory records the final report and manifest fingerprints in
+`parent-handoff.json`. A terminal partial run contributes its successful
+outputs. If the parent exits with just a pilot report, the P3 launch log
+records the failure. The independent fits have their own completion
+receipts and can be reused after the parent is repaired.
 
 P3 uses the frozen acquisitions, approval decisions, task EVs, common
 nuisance columns and validated spatial images. It audits the WM and CSF
@@ -98,6 +110,34 @@ submission. After a stop, submitting again validates completed P3 receipts
 and runs pending jobs. For a reviewed, unmarked P3 failure, add the
 appropriate `--retry JOB_ID` to the P3 launcher as in section 4.
 
+### Switch a queued P3 launch to overlap
+
+Run this once in the FSL-enabled Linux2 shell for a previously submitted
+`--jobs auto` P3 launch. It reads the current original plan and fetches
+the switch helper. The helper verifies the P3 checkout, invocation,
+launch log, process ownership and kernel lock wait. It temporarily pauses
+the identified waiter and rechecks that the original coordinator still
+owns the parent lock. A confirmed idle waiter is terminated, the sibling
+checkout is fast-forwarded under its own locks, and a detached overlap
+launch takes its place. If P3 has progressed or its identity is uncertain,
+the helper skips the switch. A Linux Python with PID descriptor support
+is required for the switch.
+
+```bash
+(
+  set -eo pipefail
+  umask 077
+  base=/ZPOOL/data/projects/rf1-sra-denoising
+  runner="${base}-p3"
+  source "$base/code/project_config.sh"
+  plan=$("$DEN_PYTHON" -c 'import json,sys; print(json.load(open(sys.argv[1]))["plan"])' "$base/work/current.json")
+  git -C "$runner" fetch -q origin main
+  revision=$(git -C "$runner" rev-parse FETCH_HEAD)
+  git -C "$runner" show "$revision:docs/advance-p3.py" |
+    "$DEN_PYTHON" - "$base/work/$plan" "$runner" "$revision"
+)
+```
+
 ### Check the P3 start and the original handoff
 
 From any directory on Linux2, run this block to sample both detached
@@ -114,9 +154,9 @@ counters. It prints aggregate activity and process names.
 )
 ```
 
-A kernel wait on the original checkout means P3 is queued. Once the
-parent releases its locks, P3 reads the final full-run handoff and audits
-its inputs. The final worker snapshot can stay fixed while the original
+The check distinguishes a wait before P3 starts from a wait to combine
+results after the independent P3 fits finish. The final worker snapshot
+can stay fixed while the original
 coordinator verifies products, checks inputs, measures output size and
 writes tables. An updated handoff file is a reporting checkpoint. CPU
 time, read calls and newly observed open project paths show activity

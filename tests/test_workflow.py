@@ -374,6 +374,43 @@ def test_overlap_rejects_changed_spatial_receipt(completed_parent, monkeypatch, 
     assert not (queue.folder / "latest-handoff.json").exists()
 
 
+def test_overlap_adds_only_new_matched_p3_subset_at_join(monkeypatch, tmp_path):
+    base = tmp_path / "base"
+    monkeypatch.setattr(scheduler, "WORK", base / "work")
+    rows = [row(run="1", pipes=PIPES[:3]), row(run="2", pipes=PIPES[:3]),
+            row(run="3", pipes=PIPES[:2])]
+    parent = plan(base, rows)
+    budget = SimpleNamespace(snapshot=lambda: dict(cpu_percent=15), capacity=lambda *a:
+                             dict(smoothing=1, l1=1, l2=1))
+    original = scheduler.Queue(parent, workflow.arguments(["run"]), (), budget)
+    write(original.folder / "plan.json", parent)
+    write(original.folder / "seal.json", dict(sha256=digest(parent)))
+    (original.folder.parent / "project.lock").touch()
+    _, summary = fit_fixture(original)
+    (Path(parent["roots"]["output"]) / ".denoising.lock").touch()
+    inputs = p3.SpatialInputs(original.folder, parent, workers=2)
+    runner = tmp_path / "p3"
+    monkeypatch.setattr(scheduler, "WORK", runner / "work")
+    child_rows = deepcopy(rows)
+    for r in child_rows:
+        r["eligible"].append(PIPES[3])
+        r["nuisance"]["variants"][PIPES[3]] = r["nuisance"]["variants"][PIPES[0]]
+    child = dict(plan(runner, child_rows), id="b" * 16, parent=inputs.lineage)
+    args = workflow.arguments(["p3", "--base-plan", str(original.folder), "--overlap"])
+    queue = scheduler.Queue(child, args, (), budget, baseline=inputs)
+    dispatched, _ = fit_fixture(queue, final=False)
+    assert len(dispatched) == 4
+    records.save(original.folder, parent["revision"], "full", "passed", summary)
+    with ExitStack() as stack:
+        inputs.reconcile(queue, stack, workers=2)
+        handoff.verify_integrity(queue, workers=2)
+        counts = handoff.report(queue, True)
+    assert dispatched[4:] == [("l2", PIPES[3])]
+    assert counts["new_l1"] == 3 and counts["new_l2"] == 2
+    assert counts["unavailable_parent_l2"] == 2 and counts["all_four"] == 0
+    assert counts["matched_l1_all_four"] == 2 and counts["p01"] == 1
+
+
 def test_cli_live_limit_and_retries():
     for cmd in ("doctor", "run"):
         parsed = workflow.arguments([cmd, "--retry", "job", "--jobs", "auto"])

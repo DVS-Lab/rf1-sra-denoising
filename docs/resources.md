@@ -45,6 +45,14 @@ provides no evidence that a real fit uses zero memory.
   remaining capacity. Available idle CPUs, independent smoothing and L2
   limits and the live cap can reduce admissions. A lower limit lets active
   jobs finish. It never kills existing processes.
+* During P3 overlap, recent parent telemetry reserves slots for the
+  remaining original workers and their estimated peak memory. The
+  sibling reads the parent's atomic snapshot during each budget poll.
+  A drained queue releases those reservations immediately. Snapshots
+  older than 90 seconds expire. Both coordinators observe the shared
+  machine's live memory, swap and I/O pressure.
+* Input and output checks use up to eight readers within the launch
+  limits. The launch log reports progress every 250 product receipts.
 * Initial memory estimates in GiB are 3 for smoothing, 3 for L1 and 2 for L2.
   The high-water estimate uses 125% of sampled peak RSS, with floors of 3,
   1.5 and 1 GiB respectively. Keep the AFNI allowance even for very fast
