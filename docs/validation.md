@@ -9,7 +9,7 @@ real cohort.
 
 | Check | Local result | Scope |
 |---|---|---|
-| `make test` | 87 passed, shell syntax passed | Portable synthetic tests of discovery, source decisions, EVs, variants, smoothing contracts, provenance, resource limits, matching, recovery and publication |
+| `make test` | 99 passed, shell syntax passed | Portable synthetic tests of discovery, source decisions, EVs, variants, smoothing contracts, provenance, resource limits, matching, recovery, P3 follow-up and publication |
 | FSL 6.0.7.19 `feat_model` | 8 designs passed | Four tasks with optional EVs present and absent |
 | FSL 6.0.7.19 FEAT | 6 L1 fits passed | Doors, Social Doors and two runs of each partner task |
 | FSL 6.0.7.19 GFEAT | 3 fixed-effects fits passed | All three measures, including selected child geometry, input stacks and weighted estimates |
@@ -33,6 +33,26 @@ executables exercise the command interface, output parsing and lineage
 checks. They cannot establish smoothing performance. No Mac result
 establishes real cohort size, source clearance, smoothing reuse counts,
 aCompCor availability, machine capacity or successful Linux2 processing.
+
+## P3 follow-up
+
+A synthetic Doors and Social Doors pair ran from the earlier P0–P2
+coordinator at `8589238`. It produced two validated spatial inputs, six L1
+fits and three fixed effects. The updated launcher waited for the parent
+locks, recognized a duplicate submission, and loaded those eleven receipts
+from the final full-run handoff. Each new P3 matrix used five WM and five
+CSF components from the synthetic fMRIPrep sidecars.
+
+Real FSL 6.0.7.19 produced two P3 L1 fits and one P3 fixed effect. The
+combined handoff contained two four-way matched L1 runs and one four-way
+matched reward estimate. Submitting the same plan again revalidated all 14
+receipts and recorded zero new fits. File counts, sizes, inodes and
+modification and change times matched across all 1,948 parent work and
+derivative files. The same checks passed on all 596 P3 derivative files
+across the relaunch. The validation used a single worker, an initial
+1 GiB worker estimate for the synthetic fixture, simulated AFNI measurements
+and POSIX equivalents for the Linux launcher utilities on macOS. The
+aggregate Git record for `d490aa9` labels these checks as tests.
 
 ## Runtime dependency recovery
 
