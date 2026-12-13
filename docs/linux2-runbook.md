@@ -98,6 +98,32 @@ submission. After a stop, submitting again validates completed P3 receipts
 and runs pending jobs. For a reviewed, unmarked P3 failure, add the
 appropriate `--retry JOB_ID` to the P3 launcher as in section 4.
 
+### Check the P3 start and the original handoff
+
+From any directory on Linux2, run this block to sample both detached
+coordinators for 20 seconds. The fetch obtains the status script as a Git
+object. Python reads the current logs, report timestamps and Linux process
+counters. It prints aggregate activity and process names.
+
+```bash
+(
+  set -eo pipefail
+  repo=/ZPOOL/data/projects/rf1-sra-denoising
+  git -C "$repo" fetch -q origin main
+  git -C "$repo" show FETCH_HEAD:docs/handoff-activity.py | python3 -
+)
+```
+
+A kernel wait on the original checkout means P3 is queued. Once the
+parent releases its locks, P3 reads the final full-run handoff and audits
+its inputs. The final worker snapshot can stay fixed while the original
+coordinator verifies products, checks inputs, measures output size and
+writes tables. An updated handoff file is a reporting checkpoint. CPU
+time, read calls and newly observed open project paths show activity
+between checkpoints. A quiet sample leaves progress undetermined.
+The FSL counts group processes by their visible parentage at the end of
+the sample.
+
 ## 2. Verify the environment or stop after preflight
 
 The launcher honors the existing FSL environment. `FSLDIR` must identify the
