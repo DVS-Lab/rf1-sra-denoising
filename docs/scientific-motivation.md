@@ -3,8 +3,10 @@
 How much do estimates of reward sensitivity depend on the tissue signals
 included in the activation model? A later analysis could examine whether
 these differences vary with age and whether they recur across paradigms or
-visits. This release constructs the measurements needed to ask those
-questions. It estimates no age, reliability or group effects.
+visits. The production workflow constructs the measurements for these
+questions. A separate [preliminary analysis](p01-group.md) estimates the
+paired P1 minus P0 change in the bilateral nucleus accumbens for each
+measure. Age and reliability remain outside this comparison.
 
 The study brief identifies two motivations.
 

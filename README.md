@@ -59,6 +59,9 @@ the same observations twice. Technical paths, individual records, logs and
 derivatives are private. The Git publisher accepts only aggregate JSON.
 The [coverage check](docs/linux2-runbook.md#check-matched-coverage)
 summarizes the primary comparison independently of the P3 follow-up.
+The optional [P0/P1 group analysis](docs/p01-group.md) compares each
+reward measure in the bilateral nucleus accumbens and creates a private
+report and descriptive group maps from existing paired fits.
 The [private map viewer](docs/linux2-runbook.md#inspect-matched-p0p1-maps-privately)
 displays linked P0 and P1 slices for one matched visit and measure at a time.
 
@@ -74,5 +77,5 @@ displays linked P0 and P1 slices for one matched visit and measure at a time.
 
 Use Python 3.10+ and `requirements.txt`. Run `make test` for portable synthetic
 tests and shell syntax checks, then `make privacy` to inspect the Git index.
-Optional synthetic FSL checks are separate. No group inference, ROI analysis,
-sequential denoising, new preprocessing pipeline or external replication is run.
+Optional synthetic FSL checks are separate. The production workflow stops at
+the matched handoff. The group analysis runs only on a separate invocation.

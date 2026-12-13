@@ -224,6 +224,13 @@ separating fixed effects from single-run L1 estimates. The four-way
 report must point back to the current original plan. An empty or
 pending report does not establish zero eligible cases.
 
+### Compare P0 and P1 at group level
+
+Run the [preliminary group comparison](p01-group.md) to estimate paired
+reward changes in the bilateral nucleus accumbens, check coverage and
+inspect whole-brain group means and differences for the three measures.
+It uses the original fits and is independent of the P3 checkout.
+
 ### Inspect matched P0/P1 maps privately
 
 From a graphical Linux2 terminal with Tk in the parent Python, run

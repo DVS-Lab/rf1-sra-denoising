@@ -9,7 +9,7 @@ real cohort.
 
 | Check | Local result | Scope |
 |---|---|---|
-| `make test` | 133 passed, shell syntax passed | Portable synthetic tests of discovery, source decisions, EVs, variants, smoothing contracts, provenance, resource limits, matching, recovery, P3 overlap, activity reporting and publication |
+| `make test` | 141 passed, shell syntax passed | Synthetic tests of discovery, source decisions, EVs, variants, smoothing, provenance, resources, matching, recovery, P3, reporting, group comparisons and publication. The atlas test skips if the FSL atlas is absent |
 | FSL 6.0.7.19 `feat_model` | 8 designs passed | Four tasks with optional EVs present and absent |
 | FSL 6.0.7.19 FEAT | 6 L1 fits passed | Doors, Social Doors and two runs of each partner task |
 | FSL 6.0.7.19 GFEAT | 3 fixed-effects fits passed | All three measures, including selected child geometry, input stacks and weighted estimates |
@@ -33,6 +33,17 @@ executables exercise the command interface, output parsing and lineage
 checks. They cannot establish smoothing performance. No Mac result
 establishes real cohort size, source clearance, smoothing reuse counts,
 aCompCor availability, machine capacity or successful Linux2 processing.
+
+## Optional P0/P1 group analysis
+
+The group test uses a synthetic cohort with two participants, three visits
+and known changes of +1, +3 and −4. Averaging visits first recovers a change
+of −1 for each measure. The exercise covers fixed effects, single-run pairs,
+coverage, unadjusted and adjusted tests, changed files, masking and both
+provisional and completed reports. The workflow at `8589238` also supplied
+real synthetic FEAT receipts for the Combined Doors extraction check.
+The installed FSL 1 mm Harvard–Oxford 25% maximum-probability map yielded
+35 left and 31 right accumbens voxels on the RF1 grid.
 
 ## P3 follow-up
 
