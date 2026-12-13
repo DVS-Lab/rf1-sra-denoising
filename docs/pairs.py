@@ -84,27 +84,29 @@ def receipt(plan, status, job):
             and marker["parents"] == [m["marker"] for m in job.parents])
     if job.stage != "smoothing":
         require((marker["plan"], marker["revision"]) == (plan["id"], plan["revision"]))
-    common.verify(marker["products"])
     return marker
 
 
-def selected(plan, status, pair):
-    """Resolve both levels using the exact input and output receipts for this visit."""
+def resolve_pair(plan, status, pair, rows=None):
+    """Authenticate job identities and ancestry. Callers verify the products they read."""
     import common
     import jobs
     import models
     from scheduler import identical
 
-    rows = {r["id"]: r for r in plan["rows"]}
+    if rows is None:
+        rows = {r["id"]: r for r in plan["rows"]}
     primary = common.PIPES[:2]
     members = pair[primary[0]]["members"]
     require(set(pair) == set(primary) and members == pair[primary[1]]["members"] and members)
-    fitted = {}
+    fitted, chain = {}, []
     for m in members:
         row = rows[m]
         smooth = receipt(plan, status, jobs.smooth_job(plan, row))
+        chain.append(smooth)
         for p in primary:
             fitted[m, p] = receipt(plan, status, jobs.l1_job(plan, row, p, smooth))
+            chain.append(fitted[m, p])
         identical([fitted[m, p] for p in primary], ("mask_sha256", "mean_func_sha256", "task_design_sha256"))
     markers = []
     for p in primary:
@@ -112,6 +114,7 @@ def selected(plan, status, pair):
         index = models.primary(e["reward_measure"])["index"]
         if len(members) > 1:
             marker = receipt(plan, status, jobs.l2_job(plan, e, fitted))
+            chain.append(marker)
             require(marker["result"]["source_cope"] == index)
             root, number = Path(marker["output"]) / f"cope{index}.feat", 1
         else:
@@ -123,6 +126,15 @@ def selected(plan, status, pair):
                     and common.safe_child(root, path) == path)
         markers.append(marker)
     identical(markers, ("mask_sha256",))
+    return markers, chain
+
+
+def selected(plan, status, pair):
+    """The interactive viewer checks every retained product for the selected pair."""
+    import common
+    markers, chain = resolve_pair(plan, status, pair)
+    for marker in chain:
+        common.verify(marker["products"])
     return markers
 
 
