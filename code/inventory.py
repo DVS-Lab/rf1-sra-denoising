@@ -6,13 +6,16 @@ different gates; imaging QC flags and age never decide either gate.
 from __future__ import annotations
 
 import csv
-import hashlib
 import json
 import math
 import os
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
+from itertools import groupby
 from pathlib import Path
 import re
+
+from common import fingerprint
 
 TASKS = ("doors", "socialdoors", "sharedreward", "trust")
 KEY = ("subject", "session", "task", "run")
@@ -21,7 +24,7 @@ STEM = re.compile(r"^(sub-\d{5})_(ses-\d{2,})_task-([a-zA-Z0-9]+)_run-(\d+)(_.+)
 
 
 def sha(path):
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    return fingerprint(path)["sha256"]
 
 
 def table(path, required):
@@ -171,45 +174,59 @@ def _governance(roots, tasks):
     return roster, excluded, blocked, trust, trust_excluded
 
 
-def _acquisitions(roots):
+def _subject_files(item):
+    name, sub = item
+    result = defaultdict(lambda: defaultdict(list))
+    if not sub.is_dir():
+        return result
+    for ses in sub.iterdir():
+        if not re.fullmatch(r"ses-\d{2,}", ses.name) or not ses.is_dir():
+            continue
+        folder = ses / "func"
+        if not folder.is_dir():
+            continue
+        for path in folder.iterdir():
+            match = STEM.fullmatch(path.name)
+            if not match or match[3] not in TASKS:
+                continue
+            s, v, task, run, suffix = match.groups()
+            if (s, v) != (sub.name, ses.name):
+                raise ValueError("Task filename disagrees with its containing directory")
+            k = s, v, task, str(int(run))
+            if name == "bids":
+                if suffix == "_events.tsv":
+                    result[k]["events"].append(path)
+                elif suffix.endswith("_events.tsv"):
+                    result[k]["extra_events"].append(path)
+                elif re.fullmatch(r"(?:_echo-\d+)?(?:_part-mag)?_bold\.nii\.gz", suffix):
+                    result[k]["raw"].append(path)
+                elif re.fullmatch(r"(?:_echo-\d+)?(?:_part-mag)?_bold\.json", suffix):
+                    result[k]["acquisition"].append(path)
+            elif suffix.endswith(("_bold.nii.gz", "_mask.nii.gz", "_timeseries.tsv", "_timeseries.json")):
+                entry = result[k]
+                pattern = rf"(?:_part-mag)?_space-{SPACE}(?:_res-[0-9A-Za-z]+)?_desc-preproc_bold\.nii\.gz"
+                if re.fullmatch(pattern, suffix):
+                    entry["bold"].append(path)
+                elif re.fullmatch(r"(?:_part-mag)?_desc-confounds_timeseries\.tsv", suffix):
+                    entry["confounds"].append(path)
+    return result
+
+
+def _acquisitions(roots, workers):
     # Recognize events-only, derivative-only, raw-only and incomplete runs.
     # Use iterdir so inaccessible directories cause errors, not silent omissions.
     result = defaultdict(lambda: defaultdict(list))
+    folders = []
     for name in ("bids", "fmriprep"):
         root = Path(roots[name]).resolve(strict=True)
-        for sub in root.iterdir():
-            if not re.fullmatch(r"sub-\d{5}", sub.name) or not sub.is_dir():
-                continue
-            for ses in sub.iterdir():
-                if not re.fullmatch(r"ses-\d{2,}", ses.name) or not ses.is_dir():
-                    continue
-                folder = ses / "func"
-                if not folder.is_dir():
-                    continue
-                for path in folder.iterdir():
-                    match = STEM.fullmatch(path.name)
-                    if not match or match[3] not in TASKS:
-                        continue
-                    s, v, task, run, suffix = match.groups()
-                    if (s, v) != (sub.name, ses.name):
-                        raise ValueError("Task filename disagrees with its containing directory")
-                    k = s, v, task, str(int(run))
-                    if name == "bids":
-                        if suffix == "_events.tsv":
-                            result[k]["events"].append(path)
-                        elif suffix.endswith("_events.tsv"):
-                            result[k]["extra_events"].append(path)
-                        elif re.fullmatch(r"(?:_echo-\d+)?(?:_part-mag)?_bold\.nii\.gz", suffix):
-                            result[k]["raw"].append(path)
-                        elif re.fullmatch(r"(?:_echo-\d+)?(?:_part-mag)?_bold\.json", suffix):
-                            result[k]["acquisition"].append(path)
-                    elif suffix.endswith(("_bold.nii.gz", "_mask.nii.gz", "_timeseries.tsv", "_timeseries.json")):
-                        entry = result[k]
-                        pattern = rf"(?:_part-mag)?_space-{SPACE}(?:_res-[0-9A-Za-z]+)?_desc-preproc_bold\.nii\.gz"
-                        if re.fullmatch(pattern, suffix):
-                            entry["bold"].append(path)
-                        elif re.fullmatch(r"(?:_part-mag)?_desc-confounds_timeseries\.tsv", suffix):
-                            entry["confounds"].append(path)
+        folders.extend((name, sub) for sub in root.iterdir() if re.fullmatch(r"sub-\d{5}", sub.name))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        for subset in pool.map(_subject_files, folders):
+            for key, fields in subset.items():
+                # Keep derivative-only entries even when there are no canonical fields.
+                entry = result[key]
+                for field, paths in fields.items():
+                    entry[field].extend(paths)
     if not result:
         raise ValueError("No RF1 runs discovered")
     return result
@@ -257,8 +274,8 @@ def _acquisition(paths, qc_era):
     return next(iter(eras)) if len(eras) == 1 else "unknown", acquisition
 
 
-def discover(roots):
-    found = _acquisitions(roots)
+def discover(roots, workers=1):
+    found = _acquisitions(roots, workers)
     roster, excluded, blocked, trust, trust_excluded = _governance(roots, {k[2] for k in found})
     qc_root = Path(roots["upstream"]) / "qc"
     qc, eras = (indexed(table(p, KEY), key) if p.exists() else {}
@@ -268,15 +285,13 @@ def discover(roots):
     if os.getenv("RF1_VISIT_AGES"):
         visits = indexed(table(Path(os.environ["RF1_VISIT_AGES"]), ("participant_id", "session_id", "age")),
                          lambda r: (subject(r["participant_id"]), session(r["session_id"])))
-    sessions = {}
-    result = []
-    for k, files in sorted(found.items()):
+
+    def prepare(k, files, sessions):
         s, v, task, run = k
         issues, warnings = [], []
         row = dict(zip(KEY, k), approved=True, issues=issues, warnings=warnings,
                    fmriprep_version=version, scanner_era="unknown", acquisition=[],
                    baseline_age=None, visit_age=None, sex=None, mean_fd=None, tsnr=None, coverage=None)
-        result.append(row)
         if s in excluded or s not in roster or k in blocked or (task == "trust" and s in trust_excluded):
             issues.append("source_blocked")
         certificate = trust.get(k)
@@ -284,7 +299,7 @@ def discover(roots):
             issues.append("trust_structural_hold")
         if issues:
             row.update(approved=False, bold="", raw_bold="", mask="", events="", confounds="", confounds_json="")
-            continue
+            return row
         for field in ("events", "bold", "confounds"):
             row[field] = _single(files[field], field, issues)
         for extra in files["extra_events"]:
@@ -341,4 +356,13 @@ def discover(roots):
                    coverage=number(metrics.get("brain_coverage_pct")), qc_present=bool(metrics))
         for flag in ("fd_mean_outlier", "tsnr_outlier", "brain_coverage_outlier"):
             row[flag] = {"true": True, "false": False, "1": True, "0": False}.get(metrics.get(flag, "").lower())
-    return result
+        return row
+
+    def visit_rows(items):
+        sessions = {}
+        return [prepare(k, files, sessions) for k, files in items]
+
+    # Keep each subject's session lookup local to one worker, and preserve sorted order.
+    batches = [list(group) for _, group in groupby(sorted(found.items()), key=lambda item: item[0][0])]
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        return [row for batch in pool.map(visit_rows, batches) for row in batch]

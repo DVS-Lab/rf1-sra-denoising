@@ -70,7 +70,8 @@ def dependencies(roots):
 
 
 def scan(roots, workers=1):
-    rows = sorted(inventory.discover(roots), key=rid)
+    print("Checking acquisition inventory with", workers, "readers", flush=True)
+    rows = sorted(inventory.discover(roots, workers), key=rid)
     if len(set(map(rid, rows))) != len(rows) or not rows:
         raise ValueError("Empty inventory or duplicate BIDS keys")
 
@@ -81,7 +82,9 @@ def scan(roots, workers=1):
             row["source"] = freeze(row[k] for k in ("bold", "mask", "events", "confounds",
                                                     "confounds_json", "raw_bold") if row.get(k) and Path(row[k]).is_file())
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        list(pool.map(fingerprint, rows))
+        for n, _ in enumerate(pool.map(fingerprint, rows), 1):
+            if n % 250 == 0 or n == len(rows):
+                print("Checked source runs", n, "of", len(rows), flush=True)
     return rows
 
 
@@ -219,19 +222,23 @@ def inventory_report(rows, folder):
     return counts
 
 
-def candidate_inventory(idx, rows):
+def candidate_inventory(idx, rows, workers=1):
     # Bind the plan to the upstream per-run evidence, even when a reuse is unavailable.
-    states = {}
-    for row in rows:
+    def evidence(row):
         if not row["approved"] or not row["bold"]:
-            continue
+            return {}
         label = Path(row["bold"]).name.split("_space-")[0].removesuffix("_part-mag")
         name = f"{label}_space-{spatial.SPACE}_desc-smoothToFWHM6_bold.nii.gz"
         base = idx["root"] / "runs" / label
         paths = [base / "receipt.json", base / "after.tsv", base / name]
         if row["task"] == "sharedreward":
             paths.append(idx["harmonized"] / row["subject"] / row["session"] / "func" / name)
-        states.update(freeze(p for p in paths if p.is_file()))
+        return freeze(p for p in paths if p.is_file())
+
+    states = {}
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        for files in pool.map(evidence, rows):
+            states.update(files)
     return digest(states)
 
 
@@ -240,20 +247,20 @@ def preflight(roots, tools, workers, fds):
         raise ValueError("Pipeline configuration mismatch")
     state = code_state()
     revision = git("rev-parse", "HEAD")
-    rows = scan(roots)
+    rows = scan(roots, workers)
     identity = dict(roots=roots, tools=tools, code=state, inventory_sha256=digest(rows),
                     pipelines=read(PROJECT / "config/pipelines.json"),
                     references={k: git("rev-parse", "HEAD", root=roots[k]) for k in REPOS},
                     templates=freeze((PROJECT / "templates").glob("*.fsf")))
     idx = spatial.index(roots)
     identity["spatial_evidence"] = {k: {"sha256": v} for k, v in idx.get("files", {}).items()}
-    identity["candidate_inventory"] = candidate_inventory(idx, rows)
+    identity["candidate_inventory"] = candidate_inventory(idx, rows, workers)
     # Upstream aggregate-only commits must not trigger another cohort of FEAT fits.
     name = digest({k: v for k, v in identity.items() if k != "references"})[:16]
     folder = safe_child(WORK, name)
     if (folder / "seal.json").is_file():
         plan = load_plan(folder)
-        verify_plan(plan, roots, tools, rows)
+        verify_plan(plan, roots, tools, rows, workers=workers, observed=identity["candidate_inventory"])
         print("Using verified frozen plan", name)
     else:
         if folder.exists():
@@ -284,21 +291,31 @@ def preflight(roots, tools, workers, fds):
     return plan
 
 
-def verify_plan(plan, roots, tools, rows=None, *, workers=1):
+def verify_plan(plan, roots, tools, rows=None, *, workers=1, observed=None):
     if plan["roots"] != roots or plan["tools"] != tools or plan["code"] != code_state():
         raise ValueError("Changed roots, tools or workflow. Run preflight for a new plan.")
-    verify_inputs(plan, roots, rows, workers=workers)
+    verify_inputs(plan, roots, rows, workers=workers, observed=observed)
     if "parent" in plan:
         verify(plan["parent"]["files"])
 
 
-def verify_inputs(plan, roots, rows=None, *, workers=1):
+def verify_inputs(plan, roots, rows=None, *, workers=1, observed=None):
     """Recheck frozen sources, governance, spatial evidence, templates and prepared inputs."""
-    if digest(scan(roots, workers) if rows is None else rows) != plan["inventory_sha256"]:
+    if rows is None:
+        rows = scan(roots, workers)
+        observed = None
+    if digest(rows) != plan["inventory_sha256"]:
         raise ValueError("Inputs, eligibility or inventory changed. Run preflight for a new plan.")
-    if candidate_inventory(spatial.index(roots), plan["rows"]) != plan["candidate_inventory"]:
+    if observed is None:
+        print("Checking smoothing inventory", flush=True)
+        observed = candidate_inventory(spatial.index(roots), rows, workers)
+    if observed != plan["candidate_inventory"]:
         raise ValueError("Upstream smoothing inventory changed. Run preflight again.")
     verify(plan["templates"])
     verify(plan["spatial_evidence"])
+    prepared = [row["prepared"] for row in plan["rows"] if row["eligible"]]
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        list(pool.map(verify, (row["prepared"] for row in plan["rows"] if row["eligible"])))
+        for n, _ in enumerate(pool.map(verify, prepared), 1):
+            if n % 250 == 0 or n == len(prepared):
+                print("Checked prepared runs", n, "of", len(prepared), flush=True)
+    return observed

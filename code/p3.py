@@ -142,7 +142,7 @@ class SpatialInputs:
         if not job.marker.is_file():
             return row["id"], None
         marker = checked_marker(job, str(job.marker), self.plan)
-        verify(marker["products"])
+        jobs.verify_products(marker)
         return row["id"], marker
 
     def seed(self, queue, rows):
@@ -162,7 +162,7 @@ class SpatialInputs:
                 job = jobs.l1_job(self.plan, row, p, self.markers[m])
                 if job.marker.is_file():
                     marker = checked_marker(job, str(job.marker), self.plan)
-                    verify(marker["products"])
+                    jobs.verify_products(marker)
                     identical([marker, fitted], ("mask_sha256", "mean_func_sha256", "task_design_sha256"))
                     references[m, p] = marker
         for est in queue.planned:
@@ -174,7 +174,7 @@ class SpatialInputs:
                     job = jobs.l2_job(self.plan, dict(est, pipeline=p), references)
                     if job.marker.is_file():
                         marker = checked_marker(job, str(job.marker), self.plan)
-                        verify(marker["products"])
+                        jobs.verify_products(marker)
                         identical([marker, queue.l2[key]], ("mask_sha256",))
 
     def reconcile(self, queue, stack, workers):
@@ -311,14 +311,14 @@ def prepare(baseline, paths, tools, workers, fds, previous=None):
     folder = safe_child(WORK, name)
     sealed = (folder / "seal.json").is_file()
     print("Checking parent cohort, source fingerprints and smoothing evidence", flush=True)
-    # Both plans use identical source roots. Hash the source inventory once on resume.
+    # Both plans use identical source roots. Share one live source and smoothing scan on resume.
     inventory = preflight.scan(parent["roots"], workers) if sealed else None
-    preflight.verify_inputs(parent, parent["roots"], inventory, workers=workers)
+    observed = preflight.verify_inputs(parent, parent["roots"], inventory, workers=workers)
     if sealed:
         plan = previous or load_plan(folder)
         if plan["parent"] != baseline.lineage:
             raise ValueError("P3 plan has a different parent handoff")
-        preflight.verify_plan(plan, paths, tools, inventory, workers=workers)
+        preflight.verify_plan(plan, paths, tools, inventory, workers=workers, observed=observed)
     else:
         if folder.exists():
             folder.rename(WORK / f"incomplete-{name}-{time.time_ns()}")

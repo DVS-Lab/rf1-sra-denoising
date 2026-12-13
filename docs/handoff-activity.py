@@ -171,6 +171,10 @@ def p3_phase(work, pid, locks, proc=PROC):
                 ("Matching P3 to the final", "matching P3 to the parent"),
                 ("Verified product receipts", "verifying completed products"),
                 ("Dependencies ", "preparing P3"), ("Checking parent cohort", "checking parent inputs"),
+                ("Checking acquisition inventory", "checking acquisition inventory"),
+                ("Checked source runs", "checking source runs"),
+                ("Checking smoothing inventory", "checking smoothing inventory"),
+                ("Checked prepared runs", "checking prepared runs"),
                 ("Auditing P3", "auditing P3 eligibility"), ("Audited ", "auditing P3 eligibility"),
                 ("P3 eligible runs", "sealed P3 plan"), ("Private diagnostics", "entered the worker queue"),
                 ("Traceback ", "error in latest launch"), ("Reports ", "finished reporting")]
@@ -188,7 +192,8 @@ def p3_phase(work, pid, locks, proc=PROC):
                                      r'MakeConfounds|scheduler|resources|spatial|inventory|models)\.py", line (\d+)', line)
                     if match:
                         frame = f"{match[1]}.py line {match[2]}"
-                count = re.fullmatch(r"(?:Audited (\d+) runs|Verified product receipts (\d+) of (\d+)|"
+                count = re.fullmatch(r"(?:Audited (\d+) runs|(?:Verified product receipts|"
+                                     r"Checked (?:source|prepared) runs) (\d+) of (\d+)|"
                                      r"Waiting for parent spatial receipts (\d+)|P3 eligible runs (\d+) \| .+)", line.strip())
                 if count:
                     phase += " (" + " / ".join(n for n in count.groups() if n) + ")"

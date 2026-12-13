@@ -51,8 +51,10 @@ provides no evidence that a real fit uses zero memory.
   A drained queue releases those reservations immediately. Snapshots
   older than 90 seconds expire. Both coordinators observe the shared
   machine's live memory, swap and I/O pressure.
-* Input and output checks use up to eight readers within the launch
-  limits. The launch log reports progress every 250 product receipts.
+* Directory discovery, participant metadata, source fingerprints,
+  smoothing evidence, prepared inputs and product checks use up to
+  eight readers within the launch limits. Source, prepared-input and
+  product passes report counts every 250 entries and at completion.
 * Initial memory estimates in GiB are 3 for smoothing, 3 for L1 and 2 for L2.
   The high-water estimate uses 125% of sampled peak RSS, with floors of 3,
   1.5 and 1 GiB respectively. Keep the AFNI allowance even for very fast
@@ -71,3 +73,24 @@ provides no evidence that a real fit uses zero memory.
   and full logs on Linux2 before interpreting available capacity. The live cap
   can be lowered and later raised up to the launch ceiling without refitting
   completed jobs. See the [Linux2 runbook](linux2-runbook.md).
+
+## Reusing checks
+
+Each verification pass still scans for new or missing runs, checks
+eligibility and reads the current file metadata. A P3 resume shares one
+source and smoothing inventory between the two plans in that pass.
+Later phases start a new scan.
+
+For small files, the coordinator remembers SHA-256 results in memory
+and checks path, device, inode, byte count, modification time and change
+time before reuse. Forked workers inherit this bounded cache. New fitted
+product receipts also bind stable file versions to their path and SHA-256
+under the receipt seal. This lets a later process check the seal and file
+version without reopening an unchanged design. A missing version hint or
+a changed file version requires a digest check. Recently changed files
+and files with whole-second change times bypass reuse. An absent file
+or a different digest fails verification. The NIfTI fingerprint and
+spatial lineage checks are unchanged.
+
+These changes apply to new plans. Keep both existing production
+checkouts at their launch revisions when continuing a frozen plan.

@@ -45,7 +45,7 @@ def verify_integrity(queue, workers=1):
     def check(marker):
         if jobs.unseal(marker["marker"]) != marker:
             raise ValueError("Receipt changed during processing")
-        verify(marker["products"])
+        jobs.verify_products(marker)
 
     collections = (queue.smooth, queue.l1, queue.l2)
     total = sum(map(len, collections))

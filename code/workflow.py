@@ -233,7 +233,7 @@ def main(argv=None):
                 plan = load_plan(current())
                 if "parent" in plan:
                     raise ValueError("Use the P3 launcher and its original parent plan to resume or validate")
-                preflight.verify_plan(plan, paths, tools)
+                preflight.verify_plan(plan, paths, tools, workers=workers)
             stage = "full" if args.command in ("run", "launch") else args.command
             budget.scratch_per_worker = plan["storage"]["scratch_per_worker"]
             return run(plan, args, fds, budget, baseline, stack=stack, workers=workers)

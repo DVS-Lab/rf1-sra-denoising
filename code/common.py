@@ -7,9 +7,12 @@ import hashlib
 import json
 import os
 import re
+import stat
 import subprocess
 import tempfile
+import time
 from contextlib import contextmanager
+from functools import lru_cache
 from pathlib import Path
 
 PROJECT = Path(__file__).resolve().parents[1]
@@ -49,22 +52,55 @@ def sha(path):
     return h.hexdigest()
 
 
-def fingerprint(path):
+def _version(info):
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def _stable(info):
+    # Do not reuse results on a coarse clock tick or for files still being written.
+    return (stat.S_ISREG(info.st_mode) and info.st_ino and info.st_ctime_ns % 10**9
+            and info.st_ctime_ns < time.time_ns() - 10**9)
+
+
+def _read_sha(path, version):
+    value = sha(path)
+    if _version(path.stat()) != version:
+        raise ValueError(f"Changed during hashing: {path}")
+    return value
+
+
+# Private, bounded to the lifetime of this invocation and inherited by forked workers.
+_cached_sha = lru_cache(maxsize=65536)(_read_sha)
+
+
+def fingerprint(path, *, versions=None, prior=None):
     path = Path(path)
-    stat = path.stat()
+    info = path.stat()
     if path.name.endswith((".nii", ".nii.gz")):
-        return {"bytes": stat.st_size, "inode": stat.st_ino, "device": stat.st_dev,
-                "mtime_ns": stat.st_mtime_ns, "ctime_ns": stat.st_ctime_ns}
-    return {"sha256": sha(path)}
+        return {"bytes": info.st_size, "inode": info.st_ino, "device": info.st_dev,
+                "mtime_ns": info.st_mtime_ns, "ctime_ns": info.st_ctime_ns}
+    version = _version(info)
+    if not _stable(info):
+        return {"sha256": _read_sha(path, version)}
+    if prior is not None:
+        expected, saved = prior
+        if (set(expected) == {"sha256"} and saved == digest([str(path), version, expected["sha256"]])):
+            return expected
+    value = _cached_sha(path, version)
+    if versions is not None:
+        # Bound to the observed bytes, path and file identity, inside the job seal.
+        versions[str(path)] = digest([str(path), version, value])
+    return {"sha256": value}
 
 
-def freeze(paths):
-    return {str(p): fingerprint(p) for p in paths if p}
+def freeze(paths, *, versions=None):
+    return {str(p): fingerprint(p, versions=versions) for p in paths if p}
 
 
-def verify(files):
+def verify(files, *, versions=None):
     for name, state in files.items():
-        if fingerprint(name) != state:
+        prior = (state, versions[name]) if versions and name in versions else None
+        if fingerprint(name, prior=prior) != state:
             raise ValueError(f"Changed input or product: {name}")
 
 

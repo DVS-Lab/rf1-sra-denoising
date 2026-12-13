@@ -73,6 +73,11 @@ def unseal(path):
     return data
 
 
+def verify_products(marker):
+    """Use version hints only from a checked receipt. Older receipts use full checks."""
+    verify(marker["products"], versions=marker.get("product_versions"))
+
+
 def verify_dependencies(job):
     if job.stage != "l2":
         verify(job.row["source"])
@@ -80,7 +85,7 @@ def verify_dependencies(job):
     for parent in job.parents:
         if unseal(parent["marker"]) != parent:
             raise ValueError("Parent receipt changed")
-        verify(parent["products"])
+        verify_products(parent)
         if job.stage == "l1":
             spatial.validate(job.row, parent["result"])
 
@@ -94,7 +99,7 @@ def archive(job):
         job.output.rename(destination)
 
 
-def fitted_products(stage, result, output, rendered):
+def fitted_products(stage, result, output, rendered, *, versions=None):
     directories = {output, Path(result["feat_directory"])}
     paths = {rendered, output / "design.fsf"}
     for d in directories:
@@ -106,7 +111,7 @@ def fitted_products(stage, result, output, rendered):
     if stage == "l1":
         paths.update([output / "confoundevs.txt", output / "reg/example_func2standard.mat",
                       output / "reg/standard2example_func.mat"])
-    return freeze(sorted(map(str, paths)))
+    return freeze(sorted(map(str, paths)), versions=versions)
 
 
 def fit(job, attempt, rendered, fds):
@@ -140,7 +145,7 @@ def execute(plan, job, attempt, retry, inherited):
         if old is not None:
             if any(old[k] != v for k, v in job.identity.items()):
                 raise ValueError("Output belongs to a different job or parent set")
-            verify(old["products"])
+            verify_products(old)
             if job.stage != "smoothing":
                 rendered = Path(old["rendered"])
         elif job.checking:
@@ -159,6 +164,7 @@ def execute(plan, job, attempt, retry, inherited):
                 result = spatial.ensure(row, row["candidate"], output)
             else:
                 fit(job, attempt, rendered, fds)
+        versions = {}
         if job.stage == "smoothing":
             if old is not None:
                 result = old["result"]
@@ -171,7 +177,7 @@ def execute(plan, job, attempt, retry, inherited):
                 result = models.validate_l1(linked, row["ev"], files["path"], output)
             else:
                 result = models.validate_l2(row["reward_measure"], [p["output"] for p in job.parents], output)
-            products = fitted_products(job.stage, result, output, rendered)
+            products = fitted_products(job.stage, result, output, rendered, versions=versions)
         if old is not None:
             if old["result"] != result or old["products"] != products:
                 raise ValueError("Fitted result differs from validated receipt")
@@ -181,6 +187,8 @@ def execute(plan, job, attempt, retry, inherited):
                       revision=plan["revision"], result=result, products=products,
                       parents=[p["marker"] for p in job.parents],
                       rendered=None if job.stage == "smoothing" else str(rendered))
+        if versions:
+            marker["product_versions"] = versions
         marker["seal"] = digest(marker)
         write(job.marker, marker)
         return marker

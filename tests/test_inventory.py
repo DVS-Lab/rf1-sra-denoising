@@ -92,6 +92,7 @@ def test_union_session_aware_qc_age_scanner(roots):
         '{"GeneratedBy":[{"Name":"fMRIPrep","Version":"test"}]}')
     put(Path(roots["bids"]) / label(1) / f"{label(1)}_sessions.tsv", "session_id\tage\nses-03\t37\n")
     rows = inventory.discover(roots)
+    assert inventory.discover(roots, workers=4) == rows
     assert len(rows) == 5
     one, two, three, four, five = rows
     assert [r["task"] for r in rows] == ["doors", "socialdoors", "doors", "sharedreward", "doors"]

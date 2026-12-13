@@ -140,5 +140,7 @@ def test_empty_queues_and_product_verification_have_distinct_phases(tmp_path):
     assert "drained" in activity.p3_phase(tmp_path, 2, {})
     log.write_text("Verified product receipts 250 of 420\n")
     assert "250 / 420" in activity.p3_phase(tmp_path, 2, {})
+    log.write_text("Checked prepared runs 250 of 400\n")
+    assert "checking prepared runs (250 / 400)" == activity.p3_phase(tmp_path, 2, {})
     log.write_text("Waiting for parent spatial receipts 7\n")
     assert "remaining spatial receipts (7)" in activity.p3_phase(tmp_path, 2, {})
