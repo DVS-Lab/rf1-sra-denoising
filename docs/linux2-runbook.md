@@ -173,6 +173,36 @@ measurements. They show activity between checkpoints. A quiet sample
 leaves progress undetermined. FSL counts group processes by their
 visible parentage at the end of the sample.
 
+### Check matched coverage
+
+From any Linux2 directory, run this once for the current aggregate
+counts. This reads the original and sibling records without a pull,
+workflow launch, image scan or upload.
+
+```bash
+(
+  set -eo pipefail
+  base=/ZPOOL/data/projects/rf1-sra-denoising
+  source "$base/code/project_config.sh"
+  git -C "$base" fetch -q origin main
+  git -C "$base" show FETCH_HEAD:docs/coverage.py | "$DEN_PYTHON" -B - "$base"
+)
+```
+
+The primary comparison can be reported before P3 finishes. While the
+original coordinator is verifying a drained, failure-free full queue,
+the check can reconstruct **provisional** P0/P1 counts from its status
+and inventory using the original membership rules. A pilot snapshot,
+an unfinished queue or an inconsistent status file cannot supply those
+counts. The provisional counts do not authorize downstream analyses.
+
+For a completed or partial handoff, the report reconciles its saved
+aggregate with the matched reward table. It counts each visit and
+reward measure once for a complete set of identical constituent runs,
+separating fixed effects from single-run L1 estimates. The four-way
+report must point back to the current original plan. An empty or
+pending report does not establish zero eligible cases.
+
 ### Optional read-ahead for the original Linux2 coordinators
 
 During the original P0–P2 final checks or P3 input verification, use

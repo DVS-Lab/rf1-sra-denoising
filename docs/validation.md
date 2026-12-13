@@ -9,7 +9,7 @@ real cohort.
 
 | Check | Local result | Scope |
 |---|---|---|
-| `make test` | 120 passed, shell syntax passed | Portable synthetic tests of discovery, source decisions, EVs, variants, smoothing contracts, provenance, resource limits, matching, recovery, P3 overlap, activity reporting and publication |
+| `make test` | 131 passed, shell syntax passed | Portable synthetic tests of discovery, source decisions, EVs, variants, smoothing contracts, provenance, resource limits, matching, recovery, P3 overlap, activity reporting and publication |
 | FSL 6.0.7.19 `feat_model` | 8 designs passed | Four tasks with optional EVs present and absent |
 | FSL 6.0.7.19 FEAT | 6 L1 fits passed | Doors, Social Doors and two runs of each partner task |
 | FSL 6.0.7.19 GFEAT | 3 fixed-effects fits passed | All three measures, including selected child geometry, input stacks and weighted estimates |
@@ -72,6 +72,23 @@ during the switch. Tests covered Python builds missing either or both
 process descriptor functions, simulated kernel failures and P3 already
 preparing inputs. The macOS tests used the existing simulated AFNI and
 launcher utilities and a 1 GiB initial worker estimate.
+
+## File verification and aggregate coverage
+
+The Mac test at `123626d` reused the synthetic parent from `8589238`.
+Real FSL created two P3 L1 fits and one fixed effect. Their three
+receipts included 27 stable metadata versions. Resume reused all 14
+receipts, created no new fits and preserved the original and follow-up
+derivative inventories. The same simulated AFNI environment and 1 GiB
+initial worker estimate were used. The read-only coverage report
+found one matched Combined Doors estimate for each comparison.
+The provisional P0/P1 count agreed with its completed handoff.
+
+Tests exercised changes with the original size and modification time,
+file replacement, removal, changes while hashing, older receipts, and
+new upstream evidence on the next pass. A simulated Linux process
+tree exercised read-ahead limits and file selection. Read-ahead
+counts alone cannot establish a change in completion time on Linux2.
 
 ## Runtime dependency recovery
 

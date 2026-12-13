@@ -57,6 +57,8 @@ completion. Use **`p01-reward.tsv`** for primary paired availability.
 subsets of one visit. Use the scope and membership fields to avoid counting
 the same observations twice. Technical paths, individual records, logs and
 derivatives are private. The Git publisher accepts only aggregate JSON.
+The [coverage check](docs/linux2-runbook.md#check-matched-coverage)
+summarizes the primary comparison independently of the P3 follow-up.
 
 ## Methods and validation
 

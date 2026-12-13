@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from copy import deepcopy
 from pathlib import Path
+import runpy
 from threading import Event
 from types import SimpleNamespace
 
@@ -225,6 +226,44 @@ def completed_parent(tmp_path, monkeypatch):
         p3.ParentFits(queue.folder, original)
     records.save(queue.folder, original["revision"], "full", "passed", counts)
     return queue
+
+
+def test_coverage_keeps_pending_counts_separate_and_private(completed_parent, capsys):
+    helper = runpy.run_path(str(Path(__file__).parents[1] / "docs/coverage.py"))
+    q = completed_parent
+    folder = q.folder
+    work = folder.parent
+    write(work / "current.json", dict(plan=folder.name))
+    common.table(folder / "inventory.tsv", q.plan["rows"])
+    final = read(folder / "latest.json")
+    capsys.readouterr()
+    helper["sample"](work, "p01", None, membership)
+    out = capsys.readouterr().out
+    assert "Completed handoff" in out and "Matched runs 3 | matched visit-measure sets 1" in out
+    assert "sub-synthetic" not in out and str(folder) not in out
+
+    write(folder / "latest.json", dict(stage="pilot", result="passed"))
+    progress = dict(completed=len(q.status), active={}, ready={}, failures=0, review=0, pilot=False)
+    write(folder / "progress.json", progress)
+    helper["sample"](work, "p01", None, membership)
+    out = capsys.readouterr().out
+    assert "Provisional" in out and "Completed handoff" not in out and "matched visit-measure sets 1" in out
+    for changes in (dict(pilot=True), dict(active={"l1": 2}), dict(ready={"l2": 1}),
+                    dict(failures=1), dict(completed=1)):
+        assert helper["provisional"](folder, progress | changes, membership) is None
+    path = q.history / "p01-reward.tsv"
+    path.write_text("\n".join(path.read_text().splitlines()[:2]) + "\n")
+    with pytest.raises(ValueError, match="disagrees"):
+        helper["checked"](folder, final, "p01", None, membership)
+
+
+def test_coverage_before_seal_reports_only_safe_step(tmp_path, capsys):
+    helper = runpy.run_path(str(Path(__file__).parents[1] / "docs/coverage.py"))
+    log = tmp_path / "time-p3-1.log"
+    log.write_text("Checking parent cohort\nprivate-name\nAudited 400 runs\n")
+    helper["sample"](tmp_path, "all_four", None, membership)
+    out = capsys.readouterr().out
+    assert "audited 400 runs" in out and "private-name" not in out
 
 
 @pytest.mark.parametrize("eligible,matched,missing_l2", [(3, 1, 0), (2, 0, 3), (1, 1, 0), (0, 0, 0)])
