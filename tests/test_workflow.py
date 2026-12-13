@@ -260,6 +260,89 @@ def test_coverage_keeps_pending_counts_separate_and_private(completed_parent, ca
         helper["checked"](folder, final, "p01", None, membership)
 
 
+def test_pair_viewer_separates_final_and_provisional_tables(completed_parent):
+    viewer = runpy.run_path(str(Path(__file__).parents[1] / "docs/pairs.py"))
+    q = completed_parent
+    for key, s in q.status.items():
+        collection = {"l1": q.l1, "l2": q.l2, "smoothing": q.smooth}[s["stage"]]
+        s["marker"] = next(m["marker"] for m in collection.values() if m["key"] == key)
+    write(q.history / "status.json", q.status)
+    _, _, visits, final = viewer["index"](q.folder)
+    assert final and len(visits) == 1 and set(visits[0]["trust"]) == set(PIPES[:2])
+    path = q.history / "p01-reward.tsv"
+    path.write_text("\n".join(path.read_text().splitlines()[:2]) + "\n")
+    with pytest.raises(ValueError):
+        viewer["index"](q.folder)
+    # During reporting this table can still be the pilot. Require the complete queue.
+    write(q.folder / "latest.json", dict(stage="pilot", result="passed", revision=q.plan["revision"]))
+    _, _, proposal, final = viewer["index"](q.folder)
+    assert proposal == visits and not final
+    progress = read(q.folder / "progress.json")
+    for change in (dict(pilot=True), dict(ready={"l2": 1}), dict(review=1), dict(failures=1),
+                   dict(active={"l1": 2}), dict(completed=0)):
+        write(q.folder / "progress.json", progress | change)
+        with pytest.raises(ValueError):
+            viewer["index"](q.folder)
+
+
+@pytest.mark.parametrize("task", ["trust", "sharedreward"])
+def test_pair_viewer_single_run_receipts_and_linked_slices(tmp_path, task):
+    import nibabel as nib
+    import numpy as np
+    import models
+
+    viewer = runpy.run_path(str(Path(__file__).parents[1] / "docs/pairs.py"))
+    r = row(task, pipes=PIPES[:2])
+    original = plan(tmp_path, [r])
+    status = {}
+    shape = (4, 5, 2)
+    brain = np.ones(shape, dtype="uint8")
+    brain[0, 0, 0] = 0
+
+    def save(job, result, products):
+        marker = dict(job.identity, result=result, marker=str(job.marker), products=common.freeze(products),
+                      plan=original["id"], revision=original["revision"], parents=[m["marker"] for m in job.parents])
+        marker["seal"] = digest(marker)
+        write(job.marker, marker)
+        status[job.key] = dict(status="complete", stage=job.stage, marker=str(job.marker))
+        return marker
+
+    smooth = save(jobs.smooth_job(original, r), {}, [])
+    for i, p in enumerate(PIPES[:2]):
+        job = jobs.l1_job(original, r, p, smooth)
+        (job.output / "stats").mkdir(parents=True)
+        result = dict(mask_sha256=models._hash(brain > 0), task_design_sha256="same", mean_func_sha256="mean")
+        products = []
+        for field in ("mask", "cope", "varcope", "zstat"):
+            path = job.output / ("mask.nii.gz" if field == "mask" else f"stats/{field}10.nii.gz")
+            values = brain if field == "mask" else np.ones(shape, dtype="float32") * (i + 1)
+            nib.save(nib.Nifti1Image(values, np.eye(4)), path)
+            products.append(path)
+            result[field + "_path"] = str(path)
+        save(job, result, products)
+    estimates, _ = membership.sets([r], {(r["id"], p) for p in PIPES[:2]})
+    pair = {e["pipeline"]: e for e in membership.matched(estimates, "p01")}
+    markers = viewer["selected"](original, status, pair)
+    for field in ("cope", "varcope", "zstat"):
+        data, mask, vmax, slices, spacing = viewer["maps"](markers, field)
+        assert vmax == 2 and list(slices) == [0, 1]
+        rgb = viewer["pixels"](data, mask, vmax, 0, spacing, 5)
+        assert rgb.shape == (2, 5, 4, 3)
+        assert rgb[0, 0, 0, 0] < rgb[1, 0, 0, 0]
+        assert (rgb[:, -1, 0] == [10, 21, 33]).all()
+    swapped = dict(status)
+    swapped[markers[0]["key"]] = status[markers[1]["key"]]
+    with pytest.raises(ValueError):
+        viewer["selected"](original, swapped, pair)
+    path = markers[1]["result"]["cope_path"]
+    nib.save(nib.Nifti1Image(brain, np.diag([2., 1, 1, 1])), path)
+    with pytest.raises(ValueError):
+        viewer["selected"](original, status, pair)
+    markers[1]["products"].update(common.freeze([path]))
+    with pytest.raises(ValueError):
+        viewer["maps"](markers, "cope")
+
+
 def test_coverage_before_seal_reports_only_safe_step(tmp_path, capsys):
     helper = runpy.run_path(str(Path(__file__).parents[1] / "docs/coverage.py"))
     log = tmp_path / "time-p3-1.log"

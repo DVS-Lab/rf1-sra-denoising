@@ -59,6 +59,8 @@ the same observations twice. Technical paths, individual records, logs and
 derivatives are private. The Git publisher accepts only aggregate JSON.
 The [coverage check](docs/linux2-runbook.md#check-matched-coverage)
 summarizes the primary comparison independently of the P3 follow-up.
+The [private map viewer](docs/linux2-runbook.md#inspect-matched-p0p1-maps-privately)
+displays linked P0 and P1 slices for one matched visit and measure at a time.
 
 ## Methods and validation
 

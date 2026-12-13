@@ -173,6 +173,27 @@ measurements. They show activity between checkpoints. A quiet sample
 leaves progress undetermined. FSL counts group processes by their
 visible parentage at the end of the sample.
 
+In the original P0–P2 launch, a `du` child of the coordinator after
+the full queue drains means the product and input checks have returned.
+It measures disk usage before the final tables and full record are
+written. Wait for the completed handoff to call the run final.
+
+If P3 exited after ten minutes without a safe worker slot, inspect the
+reported pressure and worker failures separately. Once pressure subsides,
+resubmit the original sealed plan in the same sibling checkout. For example,
+to leave 20 GiB headroom and cap the queue at 16 workers including up to
+four L2 workers, use
+
+```bash
+bash code/launch_p3.sh "$parent_plan" --overlap --jobs 16 --l2-jobs 4 --reserve-gib 20
+```
+
+Here `parent_plan` is the absolute directory of the original sealed plan.
+Keep the original workflow revision. The worker count starts over during
+validation. Completed fits with valid receipts are reused. A resource timeout
+with no failed fits needs no job-specific `--retry`. The normal pressure
+limits still apply and can pause or stop another invocation.
+
 ### Check matched coverage
 
 From any Linux2 directory, run this once for the current aggregate
@@ -202,6 +223,42 @@ reward measure once for a complete set of identical constituent runs,
 separating fixed effects from single-run L1 estimates. The four-way
 report must point back to the current original plan. An empty or
 pending report does not establish zero eligible cases.
+
+### Inspect matched P0/P1 maps privately
+
+From a graphical Linux2 terminal with Tk in the parent Python, run
+the following block to inspect one visit at a time. No P3 run is
+required. The viewer reads existing products in memory. It saves no
+images, changes no plan and opens no network service.
+
+```bash
+(
+  set -eo pipefail
+  base=/ZPOOL/data/projects/rf1-sra-denoising
+  source "$base/code/project_config.sh"
+  git -C "$base" fetch -q origin main
+  git -C "$base" show FETCH_HEAD:docs/pairs.py | "$DEN_PYTHON" -B - "$base"
+)
+```
+
+Append `--check` after `"$base"` on the last command to check the first
+pair without a display. The viewer uses the original frozen plan and
+requires a drained full queue with no failures or reviews. While the
+final report is pending, it reconstructs provisional membership from
+completed jobs, independent of any pilot table. For a completed run,
+it also reconciles membership and receipts with `p01-reward.tsv`.
+It checks the selected pair's receipt chain, contrasts, product
+fingerprints, common design, grids and masks before display.
+
+Visit numbers are local to this snapshot. Visits with more available
+measures appear first, with ties ordered by a hash of the visit key.
+Choose a visit, a reward measure and COPE (contrast estimate), VARCOPE
+(estimated variance) or ZSTAT (Z statistic). Both panels share a slice
+and display limits. The scale clips at the 99th percentile of absolute
+in-mask values for this pair and resets across visits, measures and map
+types. Blue is negative and orange positive. There is no significance
+threshold. Use these views for individual output checks only. Keep
+screenshots and paths private.
 
 ### Optional read-ahead for the original Linux2 coordinators
 
