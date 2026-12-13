@@ -5,6 +5,8 @@ from contextlib import ExitStack
 from copy import deepcopy
 from pathlib import Path
 import runpy
+import subprocess
+import sys
 from threading import Event
 from types import SimpleNamespace
 
@@ -264,6 +266,27 @@ def test_coverage_before_seal_reports_only_safe_step(tmp_path, capsys):
     helper["sample"](tmp_path, "all_four", None, membership)
     out = capsys.readouterr().out
     assert "audited 400 runs" in out and "private-name" not in out
+
+
+def test_coverage_uses_physical_sibling_paths(completed_parent, tmp_path):
+    base = completed_parent.folder.parent.parent
+    project = Path(__file__).resolve().parents[1]
+    (base / "code").symlink_to(project / "code")
+    write(base / "work/current.json", dict(plan=completed_parent.folder.name))
+    sibling = tmp_path / "runner"
+    (tmp_path / "base-p3").symlink_to(sibling)
+    plan = sibling / "work" / ("b" * 16)
+    run = plan / "runs/2"
+    counts = dict(eligible=0, l1=9, parent_l1=9, l2=3, parent_l2=3, all_four=0, matched_l1_all_four=0)
+    write(plan.parent / "current.json", dict(plan=plan.name))
+    write(plan / "latest-handoff.json", dict(plan=plan.name, directory=str(run), complete=False))
+    write(plan / "latest.json", dict(stage="p3", result="partial", counts=counts))
+    write(run / "summary.json", dict(aggregate=counts, parent_plan=completed_parent.folder.name))
+    common.table(run / "all_four-reward.tsv", [], ("pipeline", "reward_measure"))
+    text = subprocess.check_output([sys.executable, "-B", str(project / "docs/coverage.py"), str(base)],
+                                   text=True, cwd=tmp_path)
+    assert "Completed handoff" in text and "Partial handoff" in text
+    assert "P3 eligible runs 0" in text and "Withholding" not in text
 
 
 @pytest.mark.parametrize("eligible,matched,missing_l2", [(3, 1, 0), (2, 0, 3), (1, 1, 0), (0, 0, 0)])

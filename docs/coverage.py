@@ -180,7 +180,8 @@ def main(base):
     parent = None
     for root, scope in [(base, "p01"), (base.with_name(base.name + "-p3"), "all_four")]:
         try:
-            folder = sample(root / "work", scope, parent, membership)
+            # The launcher stores physical paths even when the sibling is a symlink.
+            folder = sample(root.resolve() / "work", scope, parent, membership)
             if scope == "p01":
                 parent = folder
         except (OSError, ValueError, KeyError, TypeError, csv.Error):
