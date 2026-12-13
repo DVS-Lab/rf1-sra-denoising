@@ -87,7 +87,7 @@ def receipt(plan, status, job):
     return marker
 
 
-def resolve_pair(plan, status, pair, rows=None):
+def resolve_pair(plan, status, pair, rows=None, *, include_p2=False):
     """Authenticate job identities and ancestry. Callers verify the products they read."""
     import common
     import jobs
@@ -96,9 +96,13 @@ def resolve_pair(plan, status, pair, rows=None):
 
     if rows is None:
         rows = {r["id"]: r for r in plan["rows"]}
-    primary = common.PIPES[:2]
+    primary = common.PIPES[:3 if include_p2 else 2]
     members = pair[primary[0]]["members"]
-    require(set(pair) == set(primary) and members == pair[primary[1]]["members"] and members)
+    require(set(pair) == set(primary) and members and all(
+        pair[p]["pipeline"] == p and pair[p]["members"] == members
+        and all(pair[p][k] == pair[primary[0]][k] for k in
+                ("subject", "session", "reward_measure", "membership", "analysis_level"))
+        for p in primary))
     fitted, chain = {}, []
     for m in members:
         row = rows[m]

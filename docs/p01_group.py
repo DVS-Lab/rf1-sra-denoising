@@ -77,15 +77,15 @@ def atlas(fsl):
                        labels=labels, voxels=masks.sum(axis=(1, 2, 3)).tolist())
 
 
-def read_pair(plan, status, rows, pair):
+def read_pair(plan, status, rows, pair, *, include_p2=False):
     """Check the receipt chain, then fingerprint just the masks and estimates being used."""
-    markers, _ = pairs.resolve_pair(plan, status, pair, rows)
+    markers, _ = pairs.resolve_pair(plan, status, pair, rows, include_p2=include_p2)
     files = {}
     for marker in markers:
         for field in ("cope_path", "mask_path"):
             path = marker["result"][field]
             files[path] = marker["products"][path]
-    require(len(files) == 4, "Pipelines must have distinct products")
+    require(len(files) == 2 * len(markers), "Pipelines must have distinct products")
     common.verify(files)
     mask, estimates = None, []
     for marker in markers:

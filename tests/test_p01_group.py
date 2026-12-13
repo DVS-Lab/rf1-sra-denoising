@@ -66,9 +66,9 @@ def test_group_map_uses_paired_visit_coverage(monkeypatch):
     np.testing.assert_equal(maps["t_support"], [1, 0, 0])
 
 
-def synthetic(root, masks):
+def synthetic(root, masks, *, with_p2=False):
     """Real seals, distinct paths, repeated visits, single L1 and fixed effects."""
-    pipelines = common.PIPES[:2]
+    pipelines = common.PIPES[:3 if with_p2 else 2]
     plan = dict(id="b" * 16, revision="a" * 40, roots={"output": str(root / "products")},
                 code=common.code_state(), tools={"tools": {k: {} for k in spatial.TOOLS}}, rows=[])
     work = root / "work"
@@ -95,6 +95,8 @@ def synthetic(root, masks):
                     values *= 2
                     if job.pipeline == pipelines[1]:
                         values[masks.any(axis=0)] += shift
+                    elif job.pipeline == common.PIPES[2]:
+                        values[masks.any(axis=0)] += 5
                 nib.save(nib.Nifti1Image(values, group.AFFINE), path)
                 paths.append(path)
                 result[field + "_path"] = str(path)
@@ -108,7 +110,7 @@ def synthetic(root, masks):
     for subject, visit, shift in [("sub-alpha", "1", 1.), ("sub-alpha", "2", 3.), ("sub-beta", "1", -4.)]:
         for task in common.TASKS:
             r = dict(subject=subject, session="ses-" + visit, task=task, run="1", eligible=list(pipelines),
-                     candidate={"source": {}, "status": "reuse"}, prepared={})
+                     candidate={"source": {}, "status": "reuse"}, prepared={}, visit_age=20 + int(visit))
             r["id"] = common.rid(r)
             plan["rows"].append(r)
             parent = fit(jobs.smooth_job(plan, r))
@@ -119,7 +121,8 @@ def synthetic(root, masks):
             first = rows[0]
             shift = -4. if first["subject"] == "sub-beta" else 2. * int(first["session"][-1]) - 1.
             marker = fit(jobs.l2_job(plan, e, l1), shift) if e["analysis_level"] == "L2" else l1[e["members"][0], e["pipeline"]]
-            matched.append(dict(e, marker=marker["marker"], completion_status="validated"))
+            if "p01" in e["scopes"]:
+                matched.append(dict(e, marker=marker["marker"], completion_status="validated"))
     counts = dict(p01=len(matched) // 2)
     common.write(work / "current.json", dict(plan=plan["id"]))
     common.write(folder / "seal.json", dict(sha256=common.digest(plan)))
@@ -173,3 +176,89 @@ def test_installed_harvard_oxford_if_available():
     masks, info = group.atlas(fsl)
     assert info["labels"] == {"Left": 11, "Right": 21}
     assert not (masks[0] & masks[1]).any() and min(info["voxels"]) > 10
+
+def test_age_and_membership_rules():
+    import p01_followup as follow
+    first = dict(session="ses-01", baseline_age=30)
+    second = dict(first, session="ses-02")
+    assert follow.scan_age({"a": first}, ["a"]) == 30
+    assert follow.scan_age({"a": second}, ["a"]) is None
+    with pytest.raises(ValueError):
+        follow.scan_age({"a": first, "b": dict(first, visit_age=29)}, ["a", "b"])
+    observations = [("a", "ses-01", 18, 4., True), ("a", "ses-02", 22, 6., False),
+                    ("b", "ses-01", 30, 3., True), ("c", "ses-01", 40, 0., True),
+                    ("d", "ses-01", 50, 2., True), ("d", "ses-02", None, 25., True)]
+    r = follow.moderation(observations)
+    assert r["n"] == 4 and r["visits"] == 5
+    assert r["slope"] == pytest.approx(-1.2)
+    # The first participant is 18 at baseline and averages 20 across visits.
+    assert follow.moderation(observations, baseline=True)["slope"] == pytest.approx(-4.85 / 5.63)
+    assert follow.moderation(observations, fixed_only=True)["slope"] == pytest.approx(-4.85 / 5.63)
+    assert "slope" not in follow.moderation([(str(i), "", 20, i, True) for i in range(6)])
+    members = ["a", "b"]
+    pair = {p: dict(members=members, membership="id") for p in common.PIPES[:2]}
+    rows = {m: dict(eligible=common.PIPES) for m in members}
+    assert follow.add_p2(pair, {"l2-P2-other": {}}, rows) == pair
+    assert len(follow.add_p2(pair, {"l2-P2-id": {}}, rows)) == 3
+
+
+def test_followup_preserves_original(tmp_path, monkeypatch, capsys):
+    import p01_followup as follow
+    monkeypatch.setattr(group, "GRID", (5, 4, 3))
+    masks = np.zeros((2, *group.GRID), dtype=bool)
+    masks[0, 1, :, :] = masks[1, 3, :, :] = True
+    monkeypatch.setattr(group, "atlas", lambda _: (masks, dict(voxels=[12, 12])))
+    monkeypatch.setattr(common, "WORK", tmp_path / "work")
+    monkeypatch.setattr(common, "code_state", lambda: {"code": "unchanged"})
+    monkeypatch.setenv("FSLDIR", str(tmp_path))
+    synthetic(tmp_path, masks, with_p2=True)
+    group.run(common.PROJECT, 2)
+    original, = common.WORK.glob("p01-group-*")
+    original_file = original / "report.html"
+    verify = follow.verify_original
+    template = original_file.read_text()
+    large = {k: {"n": 300, "map_n": 301} for k in group.TASKS}
+    with pytest.raises(ValueError):
+        verify(original_file, template, {k: {"n": 2, "map_n": 2} for k in group.TASKS})
+    with pytest.raises(ValueError):
+        verify(original_file, template + "extra content", large)
+    monkeypatch.setattr(follow, "verify_original", lambda path, html, results: verify(path, html, large))
+    follow.run(common.PROJECT, original, 2, False)
+    assert "Exact match" in capsys.readouterr().out
+    output, = common.WORK.glob("age-p012-*")
+    html = (output / "compare.html").read_text()
+    for person in ("sub-alpha", "sub-beta"):
+        assert person not in html + (output / "age.txt").read_text()
+    for task in group.TASKS:
+        for contrast, delta in [("P2_minus_P0", 5.), ("P2_minus_P1", 6.), ("P1_minus_P0", -1.)]:
+            data = nib.load(output / f"{task}_{contrast}.nii.gz").get_fdata()
+            np.testing.assert_equal(data, delta * masks.any(axis=0))
+    assert original_file.read_text() == template
+
+
+def test_isolated_report_publish(tmp_path):
+    import subprocess
+    import p01_followup as follow
+    root = tmp_path / "local"
+    remote = tmp_path / "remote"
+    (root / "work").mkdir(parents=True)
+    def git(*args):
+        return subprocess.check_output(["git", "-C", str(root), *args], text=True).strip()
+    git("init", "--quiet", "-b", "main")
+    git("config", "user.name", "Synthetic Test")
+    git("config", "user.email", "test@example.org")
+    git("init", "--quiet", "--bare", str(remote))
+    git("remote", "add", "origin", str(remote))
+    git("commit", "--quiet", "--allow-empty", "-m", "fixture")
+    git("push", "-q", "origin", "main")
+    (root / "keep-local").write_text("private")
+    git("add", "keep-local")
+    local = git("rev-parse", "HEAD")
+    with pytest.raises(ValueError):
+        follow.publish(root, b"fixture")
+    new = follow.append_report(root, b"fixture")
+    assert git("diff", "--name-only", local, new) == follow.TARGET
+    assert git("rev-parse", "HEAD") == local and git("diff", "--cached", "--name-only") == "keep-local"
+    assert follow.append_report(root, b"fixture") == new
+    with pytest.raises(ValueError):
+        follow.append_report(root, b"replacement")
