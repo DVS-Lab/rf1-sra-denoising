@@ -138,6 +138,82 @@ project. Never bypass it by emptying tables or making a new list of IDs.
 
 ## 3. Monitor and tune
 
+### One status check from any directory
+
+Paste this block into a Linux2 shell, including a new shell in your home
+directory. It uses Python's standard library and reads the existing RF1
+records. The timestamp identifies the last worker observation even after
+the coordinator has exited.
+
+```bash
+python3 - <<'PY'
+import json
+import os
+from datetime import datetime
+from pathlib import Path
+
+work = Path("/ZPOOL/data/projects/rf1-sra-denoising/work")
+
+def read(path):
+    return json.loads(path.read_text()) if path.is_file() else {}
+
+def stamp(path):
+    return datetime.fromtimestamp(path.stat().st_mtime).astimezone().isoformat(timespec="seconds")
+
+lock = work / "project.lock"
+if lock.is_file():
+    st = lock.stat()
+    key = f"{os.major(st.st_dev):02x}:{os.minor(st.st_dev):02x}:{st.st_ino}"
+    try:
+        holder = "none visible"
+        for line in Path("/proc/locks").read_text().splitlines():
+            fields = line.split()
+            if len(fields) >= 6 and fields[1:4] == ["FLOCK", "ADVISORY", "WRITE"] and fields[5] == key:
+                holder = fields[4]
+                break
+        print("RF1 project lock holder", holder)
+    except OSError:
+        print("Kernel lock information unavailable")
+
+current = read(work / "current.json")
+if not current:
+    log = max(work.glob("*.log"), key=lambda p: p.stat().st_mtime_ns, default=None)
+    print("No sealed plan. Last detached log update", stamp(log) if log else "unavailable")
+    if log:
+        last = "none recorded"
+        with log.open(errors="replace") as stream:
+            for line in stream:
+                if line.startswith(("Preparing ", "Audited ", "Traceback ")):
+                    last = line.split(" under ", 1)[0].strip()
+        print("Last inventory or error message", last)
+else:
+    plan = work / current["plan"]
+    latest = read(plan / "latest.json")
+    print("Last stage result", latest.get("stage"), latest.get("result"))
+    counts = latest.get("counts", {})
+    if any(k.startswith("planned_") for k in counts):
+        print("Planned L1 fits", {v: sum(n for k, n in counts.items()
+              if k.startswith("planned_") and k.endswith("_" + v)) for v in ("P0", "P1", "P2", "P3")})
+    path = plan / "progress.json"
+    q = read(path)
+    if q:
+        print("Worker sample", stamp(path), "pilot" if q["pilot"] else "full queue")
+        print("Active", q["active"], "ready", q["ready"])
+        print("Finished jobs", q["completed"], "failures", q["failures"], "review", q["review"])
+        print("CPU %", q["cpu_percent"], "I/O stall %", q["io_stall_percent"])
+    report = max(plan.glob("runs/*/summary.json"), key=lambda p: p.stat().st_mtime_ns, default=None)
+    if report:
+        issues = read(report).get("variant_issues", {})
+        print("P3 eligibility issues", {k: n for k, n in issues.items() if k.startswith("P3-")})
+failure = work / "failures/latest.json"
+if failure.is_file():
+    data = read(failure)
+    print("Last recorded failure", stamp(failure), data.get("stage"), data.get("counts"))
+PY
+```
+
+### Detailed telemetry
+
 When the host looks idle, check the log printed by the RF1 launcher. The
 following commands use the most recently modified RF1 launch log from this
 checkout. If you have the path printed at launch, use it for `log`.
