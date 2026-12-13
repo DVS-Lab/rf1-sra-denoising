@@ -113,7 +113,7 @@ def retire_waiter(proc, files, plan, runner):
         os.close(fd)
 
 
-def status(work):
+def status(work, *, preparing=False):
     if (work / "current.json").is_file():
         folder = work / json.loads((work / "current.json").read_text())["plan"]
         print("P3 already has a frozen plan.", folder.name)
@@ -122,9 +122,13 @@ def status(work):
             path = folder / (name + ".json")
             if path.is_file():
                 info = json.loads(path.read_text())
-                print("Last", name, {k: info[k] for k in fields if k in info})
+                label = "Last stage" if name == "latest" else "Worker snapshot"
+                print(label, {k: info[k] for k in fields if k in info})
     else:
-        print("The previous launch could not be confirmed as a waiting coordinator.")
+        if preparing:
+            print("P3 has acquired the parent project lock and is preparing its inputs.")
+        else:
+            print("The previous launch could not be confirmed as a waiting coordinator.")
         latest = max(work.glob("*-p3-*.log"), key=lambda p: p.stat().st_mtime_ns, default=None)
         if latest:
             print("Latest private log", latest)
@@ -163,7 +167,9 @@ def advance(plan, runner, revision, proc=Path("/proc")):
         previous = git("rev-parse", "HEAD")
         launcher = ["bash", "code/launch_p3.sh", str(plan), "--jobs", "auto"]
         if not retire_waiter(proc, files, plan, runner):
-            return status(work)
+            owners, _ = locks(proc, files)
+            preparing = "runner" in owners and owners["runner"] == owners.get("parent")
+            return status(work, preparing=preparing)
         try:
             # setsid -w can retain the launch lock briefly while reaping Python.
             with exclusive(work / "p3-launch.lock", timeout=5), exclusive(files["runner"]):

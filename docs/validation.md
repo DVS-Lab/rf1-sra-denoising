@@ -9,7 +9,7 @@ real cohort.
 
 | Check | Local result | Scope |
 |---|---|---|
-| `make test` | 99 passed, shell syntax passed | Portable synthetic tests of discovery, source decisions, EVs, variants, smoothing contracts, provenance, resource limits, matching, recovery, P3 follow-up and publication |
+| `make test` | 111 passed, shell syntax passed | Portable synthetic tests of discovery, source decisions, EVs, variants, smoothing contracts, provenance, resource limits, matching, recovery, P3 overlap and publication |
 | FSL 6.0.7.19 `feat_model` | 8 designs passed | Four tasks with optional EVs present and absent |
 | FSL 6.0.7.19 FEAT | 6 L1 fits passed | Doors, Social Doors and two runs of each partner task |
 | FSL 6.0.7.19 GFEAT | 3 fixed-effects fits passed | All three measures, including selected child geometry, input stacks and weighted estimates |
@@ -53,6 +53,23 @@ across the relaunch. The validation used a single worker, an initial
 1 GiB worker estimate for the synthetic fixture, simulated AFNI measurements
 and POSIX equivalents for the Linux launcher utilities on macOS. The
 aggregate Git record for `d490aa9` labels these checks as tests.
+
+## Overlapping P3 and the original handoff
+
+The Mac test held both original locks throughout the independent P3
+fits. Real FSL on the same synthetic images produced two L1 receipts
+and one fixed-effect receipt before release. The combined handoff
+appeared after release and contained one matched four-pipeline reward
+estimate. A second launch reused all 14 receipts. The original work
+and derivative file inventory and the P3 derivative inventory passed
+the same comparisons across the relaunch.
+
+Portable tests also withheld the parent's full-run record during
+fitting, rejected a changed smoothing seal, and exercised a new matched
+P3 subset during the join. Linux lock records and PID signals were
+simulated for the queued-launch switch, including a parent finishing
+during the switch. The macOS tests used the existing simulated AFNI and
+launcher utilities and a 1 GiB initial worker estimate.
 
 ## Runtime dependency recovery
 
