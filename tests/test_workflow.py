@@ -416,6 +416,32 @@ def test_p3_reuses_parent_and_requires_exact_membership(tmp_path, monkeypatch, c
     records.validate(dict(stage="p3", result="passed", revision=child["revision"], counts=counts))
 
 
+def test_p3_patient_resume_rechecks_seals_without_launching_feat(completed_parent, tmp_path, monkeypatch):
+    base = completed_parent
+    runner = tmp_path / "existing"
+    monkeypatch.setattr(scheduler, "WORK", runner/"work")
+    inputs = p3.ParentFits(base.folder, base.plan)
+    rows = [row(run=str(n)) for n in (1, 2, 3)]
+    child = dict(plan(runner, rows), id="c"*16, parent=inputs.lineage)
+    args = workflow.arguments(["p3", "--base-plan", str(base.folder), "--resume-patient"])
+    def queue():
+        return scheduler.Queue(child, args, (), base.budget, baseline=inputs)
+    fit_fixture(queue())
+    monkeypatch.setattr(scheduler.os, "fork", lambda: pytest.fail("restarted an existing fit"))
+    resumed = queue()
+    resumed.phase(membership.partition(rows), False)
+    handoff.verify_integrity(resumed)
+    assert all(not v["fresh"] for v in resumed.status.values())
+    assert handoff.report(resumed, True)["all_four"] == 1
+    marker = resumed.l1[rows[0]["id"], PIPES[3]]
+    Path(marker["marker"]).rename(tmp_path/"missing")
+    write(resumed.folder/"attempts"/(marker["key"]+".json"), {"status": "complete"})
+    with pytest.raises(ValueError, match="lost its seal"):
+        queue().phase(membership.partition(rows), False)
+    with pytest.raises(SystemExit):
+        workflow.arguments(["launch","--resume-patient"])
+
+
 def test_p3_rejects_broken_parent_lineage(completed_parent):
     base = completed_parent
     baseline = p3.ParentFits(base.folder, base.plan)

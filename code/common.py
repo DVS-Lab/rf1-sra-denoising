@@ -32,8 +32,8 @@ def single_thread():
     os.environ["FSLOUTPUTTYPE"] = "NIFTI_GZ"
 
 
-def git(*args, root=PROJECT, **kwargs):
-    return subprocess.check_output(["git", "-C", str(root), *args], text=True, **kwargs).strip()
+def git(*args, root=None, **kwargs):
+    return subprocess.check_output(["git", "-C", str(root or PROJECT), *args], text=True, **kwargs).strip()
 
 
 def encode(data):

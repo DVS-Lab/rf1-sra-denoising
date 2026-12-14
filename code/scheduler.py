@@ -130,6 +130,21 @@ class Queue:
             self.busy.update(p["output"] for p in job.parents)
         fresh = not job.marker.exists()
         earlier = self.folder / "attempts" / (job.key + ".json")
+        if getattr(self.args, "resume_patient", False) and self.baseline is not None:
+            if not fresh:
+                # A sealed job already passed the numerical FEAT checks. Check its
+                # exact dependency chain here and every product at handoff.
+                from p3 import checked_marker
+                marker = checked_marker(job, str(job.marker), self.plan)
+                self.finish(job, marker, dict(status="complete", marker=marker["marker"], fresh=False))
+                return
+            prior_state = read(earlier)["status"] if earlier.is_file() else None
+            if prior_state == "complete":
+                raise ValueError("Completed P3 job lost its seal. Refusing to refit it.")
+            if prior_state in ("running", "failed"):
+                # Only after exclusive project and derivative locks. The job's own
+                # lock and archive() guard against replacing marked or linked fits.
+                retry = True
         if fresh and not job.checking and earlier.is_file() and not retry:
             prior = read(earlier)
             if prior["status"] in ("failed", "running", "review"):
@@ -249,6 +264,13 @@ class Queue:
                        active=dict(Counter(v["job"].stage for v in self.active.values())),
                        ready={q: len(v) for q, v in self.ready.items()},
                        jobs_per_hour=round(3600 * self.done / max(1, elapsed)), **snapshot)
+        if getattr(self.args, "resume_patient", False):
+            # An observed queue ETA excludes cached receipts. Future dependent
+            # memberships and the final verification pass cannot be timed yet.
+            fresh = sum(v.get("fresh", False) and v["status"] == "complete" for v in self.status.values())
+            pending = len(self.active) + sum(message["ready"].values())
+            message.update(new_fits=fresh, eta_minutes=round(elapsed*pending/60/fresh, 1)
+                           if fresh and self.active and not self.pilot else None)
         self.samples.append(snapshot["cpu_percent"] or 0)
         with (self.history / "resources.jsonl").open("a") as f:
             f.write(encode(message) + "\n")
@@ -306,7 +328,7 @@ class Queue:
                     self.start(job)
                 if not self.active and any(self.ready.values()):
                     stalled = now if stalled is None else stalled
-                    if now - stalled > 600:
+                    if now - stalled > 600 and not getattr(self.args, "resume_patient", False):
                         raise RuntimeError("No safe admission for ten minutes, inspect progress.json")
                 else:
                     stalled = None

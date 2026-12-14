@@ -41,6 +41,8 @@ def arguments(argv):
     p.add_argument("--base-plan", type=Path, help="parent plan directory for the P3 follow-up")
     p.add_argument("--overlap", action="store_true",
                    help="fit P3 from sealed spatial inputs while the parent finishes")
+    p.add_argument("--resume-patient", action="store_true",
+                   help="sealed P3 only, wait through pressure and recover interrupted attempts")
     p.add_argument("--stage", choices=["smoothing", "l1", "l2"], default="l2", help="check through stage")
     p.add_argument("--retry", action="append", default=[], metavar="JOB_ID",
                    help="archive and retry this failed/unmarked job only, repeatable")
@@ -49,6 +51,8 @@ def arguments(argv):
         p.error("p3 requires --base-plan, which applies only to p3")
     if args.overlap and args.command != "p3":
         p.error("--overlap applies only to p3")
+    if args.resume_patient and args.command != "p3":
+        p.error("--resume-patient applies only to p3")
     if args.retry and args.command not in ("doctor", "run", "pilot", "smoothing", "l1", "l2", "p3"):
         p.error("--retry requires a processing command for an existing plan")
     args.through = args.command if args.command in ("smoothing", "l1", "l2") else (
@@ -122,7 +126,8 @@ def run(plan, args, fds, budget, baseline=None, *, stack=None, workers=1):
         if not passed or args.command == "pilot":
             return int(not passed or bool(queue.reviews))
         disk_guard(plan, queue)
-        verify_plan(plan, plan["roots"], plan["tools"], workers=workers)
+        if not getattr(args, "resume_patient", False) or any(v.get("fresh") for v in queue.status.values()):
+            verify_plan(plan, plan["roots"], plan["tools"], workers=workers)
         groups = {k: v for k, v in groups.items() if k not in selected}
     queue.phase(groups, False)
     if args.overlap:
@@ -176,7 +181,7 @@ def main(argv=None):
         print("Updated live limit", args.jobs)
         return 0
     with ExitStack() as stack:
-        project_fd = stack.enter_context(lock(safe_child(WORK, "project.lock")))
+        project_fd = stack.enter_context(lock(safe_child(WORK, "project.lock"), wait=args.resume_patient))
         stage = "p3_preflight" if args.command == "p3" else "doctor"
         try:
             import preflight
@@ -187,6 +192,13 @@ def main(argv=None):
                 import p3
                 base = p3.parent_folder(args.base_plan)
                 previous = p3.existing_plan(base)
+                if args.resume_patient:
+                    if not previous:
+                        raise ValueError("Expected a sealed P3 plan for this parent")
+                    done = current() / "latest-handoff.json"
+                    if done.exists() and read(done).get("complete"):
+                        print("P3 already complete. Checking handoff in the analysis stage.")
+                        return 0
                 if previous:
                     args.overlap = "smoothing_sha256" in previous["parent"]
                     print("Resuming P3 plan", previous["id"], flush=True)
