@@ -21,6 +21,9 @@ import closeout_release as release
 PKG = Path(__file__).resolve().parents[1]
 TASKS = release.TASKS
 PLAN = "2f948ef79ac5d419"
+# The completed extractions belong to this analysis revision, independent of rendering fixes.
+REPORT_SOURCE = "c8e89db9b2ee628c2c5477125b44050b43084315"
+FINISHED = "Reports verified on main | P3 fits complete | new permutations deferred"
 log = lambda *args: print(time.strftime("%F %T"), *args, flush=True)
 
 
@@ -47,7 +50,7 @@ def status(root, runner):
     info = p3.read_if(root/"state.json")
     print("Closeout", info.get("stage","not started"), "|", "active" if p3.held(root/"lock") else "inactive")
     print("Private log", root/"run.log")
-    if (root/"run.log").is_file():
+    if (root/"run.log").is_file() and info.get("stage") != FINISHED:
         with (root/"run.log").open("rb") as f:
             f.seek(max(0, f.seek(0,2)-4096))
             print("\n".join(f.read().decode(errors="replace").splitlines()[-3:]))
@@ -219,13 +222,17 @@ def private_plots(directory, records, fsl):
                     "private",str(directory),str(directory)],check=True)
 
 
+def analysis_key(cohort, target):
+    return c.digest([cohort.key, [c.sha(target/task/"complete.json") for task in TASKS]])
+
+
 def analyze(root, cohort, records, prior, fsl, native=None):
     import closeout_masks as masks
     import closeout_stats as stats
     import randomise_group as rg
     target = root/cohort.name
     stage(root,f"{cohort.name} | ROI, age, stability, precision and anatomy")
-    key = c.digest([cohort.key, [c.sha(target/task/"complete.json") for task in TASKS]])
+    key = analysis_key(cohort, target)
     checkpoint = target/"analysis"
     if rg.cached(checkpoint):
         if c.read(checkpoint/"key.json") != key:
@@ -250,6 +257,57 @@ def analyze(root, cohort, records, prior, fsl, native=None):
     if not all((target/("private-"+task+".png")).is_file() for task in TASKS):
         private_plots(target,records,fsl)
     return tables,native
+
+
+def saved_tables(root, cohort, rois):
+    """Require the completed group products and the statistics derived from exactly them."""
+    import closeout_data as data
+    import closeout_stats as stats
+    import randomise_group as rg
+    target = root/cohort.name
+    for task in TASKS:
+        items = cohort.groups[task]
+        expected = dict(key=data.extraction_key(cohort, task, rois),
+                        people=len({item[0] for item in items}), visits=len(items))
+        if rg.cached(target/task) != expected:
+            raise ValueError(f"Missing or mismatched {cohort.name} group checkpoint for {task}")
+    checkpoint = target/"analysis"
+    key = analysis_key(cohort, target)
+    if rg.cached(checkpoint) != dict(key=key) or c.read(checkpoint/"key.json") != key:
+        raise ValueError(f"Missing or mismatched {cohort.name} analysis checkpoint")
+    tables = c.read(checkpoint/"tables.json")
+    stats.review(tables)
+    if cohort.name == "original":
+        stats.verify_prior(tables, PKG/"reports")
+    return tables
+
+
+def reports_only(base, runner, root, rev):
+    """Render the two pending reports. There is no fallback to fitting or extraction."""
+    import closeout_brain as brain
+    import closeout_data as data
+    import collect_randomise as collector
+    import randomise_group as rg
+    stage(root, "Checking saved group maps, handoffs and aggregate tables")
+    folder = p3.current(base)
+    run_dir = brain.original(folder)
+    meta, _ = collector.verify(run_dir/"results")
+    fsl = Path(os.environ["FSLDIR"])
+    rois, atlas = data.atlas(fsl)
+    if meta["atlas"] != atlas or any(rg.cached(run_dir/"inputs"/t) != meta["measures"][t] for t in TASKS):
+        raise ValueError("Atlas or saved search inputs changed")
+    directory = root/"p2-spatial"
+    files = {str(p.relative_to(directory)):p.read_bytes() for p in directory.rglob("*") if p.is_file()}
+    if files.get("SHA256SUMS", b"").decode().strip() != c.git("show", rev+":reports/p2-spatial/SHA256SUMS", root=base):
+        raise ValueError("Expected the published spatial diagnostic for the saved analysis")
+    diag = release.check("p2-spatial", files)
+    del diag["temporal"]  # Included in the original analysis checkpoint.
+    original = saved_tables(root, data.Cohort(folder), rois)
+    four = saved_tables(root, data.Cohort(folder, p3.current(runner)), rois)
+    initial = merge(diag, original)
+    publish(root, base, rev, "final", merge(initial, four), fsl, run_dir, rois)
+    publish(root, base, rev, "initial", initial, fsl, run_dir, rois)
+    stage(root, FINISHED)
 
 
 def start_p3(root, runner, folder, rev, fd):
@@ -327,7 +385,7 @@ def run(base, runner, root, rev, fd):
     brain.archive(root/"matched-group.zip",dict(original=root/"original",four=root/"four"),dict(original=run_dir))
     if errors:
         raise RuntimeError("Publication incomplete for "+", ".join(errors)+". Rerun to resume.")
-    stage(root,"Reports verified on main | P3 fits complete | new permutations deferred")
+    stage(root, FINISHED)
 
 
 def main():
@@ -335,12 +393,16 @@ def main():
     parser.add_argument("base",type=Path)
     parser.add_argument("revision")
     parser.add_argument("--status",action="store_true")
-    parser.add_argument("--worker",type=int,help=argparse.SUPPRESS)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--reports-only", action="store_true",
+                      help="Publish from the completed RF1 checkpoints without running analyses")
+    mode.add_argument("--worker",type=int,help=argparse.SUPPRESS)
     args = parser.parse_args()
     os.umask(0o077)
     base,rev = args.base.resolve(strict=True),args.revision
     runner = base.with_name(base.name+"-p3").resolve()
-    root = c.safe_child(base/"work","closeout-"+PLAN+"-"+rev[:12])
+    source = REPORT_SOURCE if args.reports_only else rev
+    root = c.safe_child(base/"work","closeout-"+PLAN+"-"+source[:12])
     if args.status or p3.held(root/"lock") and args.worker is None:
         status(root,runner)
         return
@@ -357,6 +419,17 @@ def main():
     verify_source(base,rev)
     if not os.environ.get("FSLDIR"):
         raise ValueError("Use the original FSL-enabled shell")
+    if args.reports_only:
+        if not root.is_dir():
+            raise ValueError("Completed closeout directory missing. No analyses started.")
+        os.environ.update(MPLCONFIGDIR=str(root/"mpl"), MPLBACKEND="Agg")
+        with c.lock(root/"lock"):
+            try:
+                reports_only(base, runner, root, rev)
+            except Exception:
+                stage(root, "Report publication stopped | saved analysis retained")
+                raise
+        return
     root.mkdir(exist_ok=True)
     if (runner/"work/current.json").is_file():
         state, q = p3.phase(p3.current(runner))

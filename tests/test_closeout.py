@@ -2,12 +2,14 @@
 import json
 from pathlib import Path
 import sys
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "docs"))
 import common as c
+import closeout
 import closeout_data as data
 import closeout_shift as shift
 import closeout_stats as stats
@@ -195,3 +197,81 @@ def test_weighting_and_registered_geometry():
     assert measurement(entry,level="l1_equal").tolist() == [5,6]
     entry["l1"][0] = {}
     assert measurement(entry,level="l1_equal") is None
+
+
+@pytest.mark.parametrize("mode,panels", [
+    ("p2-spatial", [6, 3]), ("initial", [3, 3, 2, 6]), ("final", [7, 9, 3, 6])
+])
+def test_maps_use_only_their_exported_arrays(tmp_path, monkeypatch, mode, panels):
+    """Exercise the real group map handoff. A superset of arrays hides missing keys."""
+    pytest.importorskip("matplotlib")
+    import closeout_plots as plots
+    import randomise_stats
+    import nibabel
+    task = "combineddoors"
+    grid = np.ones((4, 4, 4))
+    atlas = {k: np.zeros((2, *grid.shape), bool) for k in data.REGIONS}
+    ref = SimpleNamespace(shape=(182,218,182), dataobj=grid,
+                          affine=[[-1,0,0,90],[0,1,0,-126],[0,0,1,-72],[0,0,0,1]])
+    monkeypatch.setattr(nibabel, "load", lambda path: ref)
+    monkeypatch.setattr(randomise_stats, "image", lambda path: grid)
+    tables = dict(brain=[dict(measure=task, n=1, contrast=k) for k in data.OLD],
+                  coverage=[dict(measure=task, n=1, sample=s) for s in ("original", "four")])
+    if mode == "p2-spatial":
+        tables["global_change"] = [dict(measure=task, n=1, level="fixed_l2")]
+    closeout.plate_input(tmp_path, tmp_path, mode, tmp_path, tmp_path, atlas, tables)
+    counts = []
+    monkeypatch.setattr(plots, "plate", lambda path, a, title, note, rows, *args: counts.append(len(rows)))
+    with np.load(tmp_path/(task+".npz")) as a:
+        assert ("fixed_support" in a) == (mode == "p2-spatial")
+        assert ("four_P3" in a) == (mode == "final")
+        plots.maps(tmp_path, task, a, tables, mode)
+    assert counts == panels
+
+
+def test_report_recovery_requires_matching_checkpoints(tmp_path):
+    groups = {task: [("a", 1), ("a", 2), ("b", 1)] for task in closeout.TASKS}
+    cohort = SimpleNamespace(key="test", groups=groups, name="four")
+    rois = {"nacc": np.array([True, False])}
+    target = tmp_path/cohort.name
+    with pytest.raises(ValueError, match="group checkpoint"):
+        closeout.saved_tables(tmp_path, cohort, rois)
+    for task in groups:
+        path = target/task
+        rg.commit(rg.staging(path), path, dict(key=data.extraction_key(cohort, task, rois), people=2, visits=3))
+    with pytest.raises(ValueError, match="analysis checkpoint"):
+        closeout.saved_tables(tmp_path, cohort, rois)
+    key = closeout.analysis_key(cohort, target)
+    path = target/"analysis"
+    tmp = rg.staging(path)
+    c.write(tmp/"key.json", key)
+    c.write(tmp/"tables.json", dict(effects=[]))
+    rg.commit(tmp, path, dict(key=key))
+    assert closeout.saved_tables(tmp_path, cohort, rois) == dict(effects=[])
+    with pytest.raises(ValueError, match="group checkpoint"):
+        closeout.saved_tables(tmp_path, cohort, {})
+    c.write(path/"tables.json", dict(effects=[{}]))
+    with pytest.raises(ValueError, match="Changed input"):
+        closeout.saved_tables(tmp_path, cohort, rois)
+
+
+def test_reports_only_uses_old_run_or_stops(tmp_path, monkeypatch):
+    rev = "a"*40
+    monkeypatch.setattr(sys, "argv", ["closeout.py", str(tmp_path), rev, "--reports-only"])
+    monkeypatch.setenv("FSLDIR", str(tmp_path))
+    monkeypatch.setenv("MPLCONFIGDIR", str(tmp_path))
+    monkeypatch.setenv("MPLBACKEND", "Agg")
+    monkeypatch.setattr(closeout, "verify_source", lambda base, revision: None)
+    monkeypatch.setattr(closeout.subprocess, "Popen", lambda *a, **kw: pytest.fail("launched worker"))
+    root = tmp_path/"work"/("closeout-"+closeout.PLAN+"-c8e89db9b2ee")
+    with pytest.raises(ValueError, match="directory missing"):
+        closeout.main()
+    root.mkdir(parents=True)
+    seen = []
+    def recover(base, runner, directory, revision):
+        assert p3.held(directory/"lock")
+        seen.append((directory, revision))
+    monkeypatch.setattr(closeout, "reports_only", recover)
+    closeout.main()
+    assert seen == [(root, rev)] and not p3.held(root/"lock")
+    assert list((tmp_path/"work").iterdir()) == [root]

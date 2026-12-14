@@ -118,8 +118,8 @@ def maps(output, task, a, tables, mode):
     tests = [r for r in tables["brain"] if r["measure"] == task]
     n = tests[0]["n"]
     search = a["search"] > 0
-    support = a["fixed_support"] > 0
     if mode == "p2-spatial":
+        support = a["fixed_support"] > 0
         fixed_n = next(r["n"] for r in tables["global_change"] if r["measure"] == task and r["level"] == "fixed_l2")
         rows = [("P2 − P0", a["P2-P0"], search), ("Mean-centered", a["centered"], search),
                 ("Affine residual", a["affine_residual"], search), (f"Equal L1\nN = {fixed_n}", a["equal_l1"], support),

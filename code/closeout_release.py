@@ -207,6 +207,7 @@ def check(mode, files):
                          for k,x in zip(fields,line.split("\t"),strict=True) if x} for line in lines[1:]]
     figures = {k: files["figures/"+k+".png"] for k in plates}
     require(render(mode, tables, figures)==files, "Noncanonical aggregate report")
+    return tables
 
 
 def publish(root, mode, files, revision):

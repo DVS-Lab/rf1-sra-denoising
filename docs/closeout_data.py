@@ -341,11 +341,15 @@ def extract(cohort, item, rois):
     return record, estimates, mask, files, l1_images
 
 
+def extraction_key(cohort, task, rois):
+    return c.digest([cohort.key, task, {k: models._hash(v) for k, v in rois.items()}])
+
+
 def read_task(root, cohort, task, rois, workers, run=None):
     """One bounded pass. Keep group maps and private per-visit sufficient data for restart."""
     items = cohort.groups[task]
     checkpoint = root / task
-    key = c.digest([cohort.key, task, {k: models._hash(v) for k, v in rois.items()}])
+    key = extraction_key(cohort, task, rois)
     prior = rg.cached(checkpoint)
     if prior:
         require(prior["key"] == key, "Mismatched extraction checkpoint")
