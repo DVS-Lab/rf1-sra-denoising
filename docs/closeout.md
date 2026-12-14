@@ -16,6 +16,46 @@ change, whether a negative response got more negative, or the mechanism.
 All new permutation testing is deferred. The launcher has no submission
 stage for it.
 
+## Trust coverage sensitivity analysis
+
+Use this separate check from home in the FSL-enabled Linux2 shell. It runs
+in the foreground. The original and four-way reports must have completed
+their numerical analyses first.
+
+```bash
+(
+  set -eo pipefail
+  base=/ZPOOL/data/projects/rf1-sra-denoising
+  rev=a2fa222857e4f3237641c6797d3d825feda87fbc
+  git -C "$base" fetch -q origin main
+  git -C "$base" show "$rev:docs/closeout.sh" | bash -s -- "$base" "$rev" --trust-coverage
+)
+```
+
+This post hoc check uses the reviewed Trust acquisitions below 95% on the
+upstream QC target. It pins the [QC release](https://github.com/DVS-Lab/rf1-sra-linux2/tree/53c2bf2f02b1e5dee693b44d4f40d594e47cb311/qc)
+by digest and checks the frozen coverage values. An acquisition can only
+be removed from a sample if it was actually used. The selected observations
+must have identical constituent runs across pipelines. Mixed retained and
+excluded runs in one estimate stop the check. No other tasks or QC flags
+enter the exclusion rule.
+
+For each affected sample, the script checks the original mean maps and
+coverage against the selected masks and COPEs before saving revised
+unthresholded maps. The display requires complete participant coverage.
+The numerical analysis reuses the saved visits, retaining the bilateral
+NAcc criteria and the original Holm families across tasks. The signed age
+model and its covariate-adjusted sensitivity address direction. The separate
+absolute age model addresses the size of the discrepancy regardless of sign.
+
+Open the printed private `report/index.html` on Linux2. Each sample directory
+includes a retained Trust membership table, maps and numerical summaries.
+The two samples and the figures have separate restart checkpoints. Keep the
+results private because differencing them against published results could
+reveal an individual observation. No upstream exclusions, paper inputs,
+completed fits, published reports or permutation outputs are changed.
+Earlier corrected clusters apply only to their original sample and mask.
+
 ## Finish the reports from home on Linux2
 
 The [P2 spatial report](../reports/p2-spatial/README.md) was published. The P3 handoff
