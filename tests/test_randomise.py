@@ -14,6 +14,7 @@ sys.path.append(str(Path(__file__).resolve().parents[1] / "docs"))
 import p01_group as group
 import randomise_group as runner
 import randomise_stats as stats
+import collect_randomise as collect
 
 
 def test_handoff_and_triples(tmp_path, monkeypatch):
@@ -161,6 +162,11 @@ def test_fsl_all_nine_if_available(tmp_path, monkeypatch):
     results = tmp_path / "results"
     assert runner.cached(results)["measures"] == meta
     assert len((results / "summary.tsv").read_text().splitlines()) == 10
+    monkeypatch.setattr(collect, "N", stats.permutations())
+    receipt, names = collect.verify(results)
+    overview, details = collect.validate(results, receipt)
+    assert len(names) == 63 and len(overview) == 9
+    assert details and all(r[3] <= .05 < r[4] for r in details)
     for task in groups:
         path = results / f"{task}_P1-P0"
         t = stats.image(path / "t.nii.gz")
