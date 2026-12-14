@@ -12,4 +12,9 @@ git -C "$base" archive "$rev" code config templates docs reports/p01-group.html 
     tar -x -C "$pkg"
 export PYTHONPATH="$pkg/code:$pkg/docs"
 export PYTHONUNBUFFERED=1
-"$DEN_PYTHON" -B "$pkg/docs/closeout.py" "$base" "$rev" "$@"
+entry=closeout
+if [[ ${1-} == --trust-coverage ]]; then
+    entry=trust_coverage
+    shift
+fi
+"$DEN_PYTHON" -B "$pkg/docs/$entry.py" "$base" "$rev" "$@"

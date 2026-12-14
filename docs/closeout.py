@@ -139,23 +139,29 @@ def rows_with_measure(tables, task):
     return {k:[r for r in rows if r["measure"] == task] for k,rows in tables.items()}
 
 
-def plate_input(directory, root, mode, fsl, run, rois, tables):
+def plate_background(fsl, rois):
     import nibabel as nib
     import numpy as np
     import p01_group as group
-    import closeout_data as data
-    import closeout_shift as shift
-    from randomise_stats import image
     reference = nib.load(fsl/"data/standard/MNI152_T1_1mm_brain.nii.gz")
     expected = [[-1,0,0,90],[0,1,0,-126],[0,0,1,-72],[0,0,0,1]]
     if reference.shape != (182,218,182) or not np.allclose(reference.affine,expected,rtol=0,atol=1e-4):
         raise ValueError("Unexpected MNI152 anatomical underlay")
     t1 = np.asarray(reference.dataobj)
     regions = sum((i+1)*rois[k].any(axis=0) for i,k in enumerate(("nacc","caudate","putamen","pallidum")))
+    return dict(grid=group.AFFINE, standard=reference.affine, t1=t1, labels=regions,
+                brightness=np.percentile(t1, 99.9))
+
+
+def plate_input(directory, root, mode, fsl, run, rois, tables):
+    import numpy as np
+    import closeout_data as data
+    import closeout_shift as shift
+    from randomise_stats import image
+    background = plate_background(fsl, rois)
     c.write(directory/"tables.json",tables)
     for task in TASKS:
-        arrays = dict(grid=group.AFFINE,standard=reference.affine,t1=t1,labels=regions,
-                      brightness=np.percentile(t1,99.9),search=image(run/"inputs"/task/"mask.nii.gz"))
+        arrays = dict(background, search=image(run/"inputs"/task/"mask.nii.gz"))
         for name in (["original","four"] if mode=="final" else ["original"]):
             cohort = root/name/task
             keys = ["coverage","P0","P1","P2",*data.OLD]

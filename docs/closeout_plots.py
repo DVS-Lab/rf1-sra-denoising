@@ -309,11 +309,31 @@ def private(directory):
         save(fig, directory / ("private-"+task+".png"))
 
 
+def trust_coverage(source, output):
+    with np.load(source, allow_pickle=False) as bundle:
+        a = dict(bundle)
+    rows, means = [], []
+    for sample, label, count in (("original", "Original", 3), ("four", "Four-way", 4)):
+        for phase in ("before", "after"):
+            mask = a[sample+"_"+phase]
+            rows.append((label+"\n"+phase, mask.astype(float), mask))
+        for i in range(count):
+            means.append((f"{label}   P{i}", a[f"{sample}_P{i}"], mask))
+    plate(output/"coverage.png", a, "Trust   /   Complete coverage before and after review",
+          "Yellow shows voxels covered by every participant   ·   descriptive masks   ·   MNI mm",
+          rows, 1., True)
+    plate(output/"means.png", a, "Trust   /   Mean reward COPE after review",
+          "Reciprocation minus defection   ·   unthresholded   ·   common scale   ·   MNI mm",
+          means, scale(means))
+
+
 if __name__ == "__main__":
     mode, source, output = sys.argv[1:]
     source, output = Path(source), Path(output)
     if mode == "private":
         private(source)
+    elif mode == "trust-coverage":
+        trust_coverage(source, output)
     else:
         tables = json.loads((source/"tables.json").read_text())
         for task in TASKS:

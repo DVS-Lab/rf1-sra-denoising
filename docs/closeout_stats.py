@@ -216,7 +216,7 @@ def coverage(sample, records, prior, counts):
     return rows
 
 
-def summarize(sample, records, prior, counts):
+def summarize(sample, records, prior, counts, *, unchanged=None):
     tables = defaultdict(list)
     tables["coverage"] = coverage(sample, records, prior, counts)
     pairs = data.OLD if sample == "original" else data.OLD | data.NEW
@@ -225,11 +225,23 @@ def summarize(sample, records, prior, counts):
         measure = dict(sample=sample, measure=task)
         seed = group.SEED + ti
         visits = records[task]
-        precision(measure, visits, pairs, tables["regional"])
-        temporal(measure, visits, tables["temporal"])
         valid = [r for r in visits if "nacc" in r["regions"]]
         require(len(valid) >= MIN_N, "Insufficient NAcc coverage")
         values = np.array([measurement(r) for r in valid])
+        for pair, (a, b) in pairs.items():
+            for r, y in zip(valid, values[:, a] - values[:, b]):
+                changes[pair, task][r["subject"], r["session"]] = y
+        if unchanged and task in unchanged:
+            # Keep matched estimates for untouched tasks, but recompute the joint
+            # Holm families and cross-task intersections after a scoped exclusion.
+            for name in ("effects", "age", "curves", "regional", "temporal", "stability"):
+                tables[name].extend(dict(r) for r in unchanged[task].get(name, [])
+                                    if r["sample"] == sample and r["measure"] == task)
+            require(sum(r["measure"] == task for r in tables["effects"]) == len(pairs),
+                    "Incomplete unchanged task estimates")
+            continue
+        precision(measure, visits, pairs, tables["regional"])
+        temporal(measure, visits, tables["temporal"])
         def age(key, model, entries):
             result, fitted = regress(entries, adjusted=model == "adjusted")
             if model != "adjusted":
@@ -272,8 +284,6 @@ def summarize(sample, records, prior, counts):
             stable["mean_absolute"] = float(abs(d).mean())
             tables["stability"].append(stable)
             entries = list(zip(valid, values[:, a] - values[:, b]))
-            for r, y in entries:
-                changes[pair, task][r["subject"], r["session"]] = y
             for model in ("signed", "baseline", "l2", "adjusted", "absolute"):
                 age(key, model, [(r, abs(y) if model == "absolute" else y) for r, y in entries
                     if (model != "baseline" or r["session"] == "ses-01") and (model != "l2" or r["fixed"])])

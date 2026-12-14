@@ -18,6 +18,7 @@ import p01_group as group
 import randomise_group as rg
 import closeout_p3 as p3
 import closeout_release as release
+import trust_coverage as trust
 
 
 def sample(k=3, n=32):
@@ -275,3 +276,83 @@ def test_reports_only_uses_old_run_or_stops(tmp_path, monkeypatch):
     closeout.main()
     assert seen == [(root, rev)] and not p3.held(root/"lock")
     assert list((tmp_path/"work").iterdir()) == [root]
+
+
+def test_reviewed_trust_keys(tmp_path, monkeypatch):
+    import hashlib
+    subject = "0" * 5
+    rows = [dict(task="trust", subject=subject, session="01", run=str(i), brain_coverage_pct=p)
+            for i, p in enumerate((76, 78, 95), 1)]
+    rows.append(dict(rows[0], task="doors"))
+    assert len(trust.reviewed(rows)) == 2
+    for changed in (dict(brain_coverage_pct=90), dict(subject="2"*5), dict(brain_coverage_pct="")):
+        with pytest.raises(ValueError):
+            trust.reviewed([rows[0], dict(rows[1], **changed)])
+    path = tmp_path/"qc/run_qc.tsv"
+    c.table(path, rows)
+    monkeypatch.setattr(trust, "QC_SHA", hashlib.sha256(path.read_bytes()).hexdigest())
+    plan = dict(roots=dict(upstream=str(tmp_path)), rows=[
+        dict(r, id=str(i), eligible=["P0"], coverage=r["brain_coverage_pct"]) for i, r in enumerate(rows)])
+    assert trust.targets(plan) == {"0", "1"}
+    plan["rows"][0]["coverage"] = 100
+    with pytest.raises(ValueError, match="disagree"):
+        trust.targets(plan)
+
+
+@pytest.mark.parametrize("name,k", [("original",3), ("four",4)])
+def test_trust_sensitivity_reuses_untouched_estimates(tmp_path, monkeypatch, name, k):
+    small(monkeypatch)
+    records = sample(k, 18)
+    counts = dict(eligible=108, ineligible=1)
+    before = stats.summarize(name, records, records, counts)
+    old = json.dumps(before)
+    items = [(r["subject"], r["session"], "L2", {p:dict(members=r["members"]) for p in c.PIPES[:k]})
+             for r in records["trust"]]
+    excluded = set(records["trust"][0]["members"])
+    assert trust.select(items, records["trust"], set())[1] == []
+    with pytest.raises(ValueError, match="retained run"):
+        trust.select(items, records["trust"], {next(iter(excluded))})
+    keep, dropped = trust.select(items, records["trust"], excluded)
+    assert len(dropped) == 1 and len(keep) == 17
+    revised = dict(records, trust=keep)
+    expected = stats.summarize(name, revised, records, counts)
+    calls = []
+    original = group.statistics
+    def count_pairs(visits, seed):
+        calls.append(len(visits))
+        return original(visits, seed)
+    monkeypatch.setattr(group, "statistics", count_pairs)
+    actual = stats.summarize(name, revised, records, counts,
+                             unchanged={"combineddoors":before, "sharedreward":before})
+    assert actual == expected and json.dumps(before) == old
+    assert calls == [17]*(3 if k == 3 else 6)
+
+
+def test_trust_rebuild_recovers_voxels_and_checks_original(tmp_path, monkeypatch):
+    monkeypatch.setattr(group, "GRID", (3, 2, 2))
+    prior, out = tmp_path/"prior", tmp_path/"out"
+    prior.mkdir()
+    out.mkdir()
+    items = [("one",), ("two",), ("three",)]
+    cohort = SimpleNamespace(groups=dict(trust=items), pipes=c.PIPES, name="four")
+    c.write(prior/"sources.json", {})
+    def read(cohort, item, sources):
+        good = np.ones(group.GRID, bool)
+        if item == items[0]:
+            good[0] = False
+        if item == items[1]:
+            good[2] = False
+        return good, np.stack([good*(items.index(item)+i) for i in range(4)])
+    monkeypatch.setattr(trust, "selected_images", read)
+    hits = sum(read(cohort,i,{})[0].astype(int) for i in items)
+    group.save_image(prior/"coverage.nii.gz", hits)
+    for i in range(4):
+        group.save_image(prior/f"P{i}.nii.gz", (hits == 3)*(1+i))
+    removed = [dict(subject="one")]
+    before, after = trust.rebuild(cohort, prior, out, removed)
+    assert np.array_equal(after & ~before, np.indices(group.GRID)[0] == 0)
+    assert np.allclose(data.image(out/"P3.nii.gz"), after*4.5)
+    assert np.allclose(data.image(out/"P3-P0.nii.gz"), after*3)
+    group.save_image(prior/"P2.nii.gz", hits*5)
+    with pytest.raises(ValueError, match="mean does not reproduce"):
+        trust.rebuild(cohort, prior, out, removed)
