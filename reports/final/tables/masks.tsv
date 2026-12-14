@@ -1,0 +1,7 @@
+sample	measure	runs	version	candidates	verified	mapped	gm	errors
+original	combineddoors	730	730	38	0	0	0	38
+original	sharedreward	661	661	25	0	0	0	25
+original	trust	644	644	21	0	0	0	21
+four	combineddoors	504	504	24	0	0	0	24
+four	sharedreward	512	512	21	0	0	0	21
+four	trust	516	516	17	0	0	0	17
