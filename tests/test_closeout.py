@@ -1,0 +1,197 @@
+"""Synthetic subject data and group products only. Never contact GitHub."""
+import json
+from pathlib import Path
+import sys
+
+import numpy as np
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "docs"))
+import common as c
+import closeout_data as data
+import closeout_shift as shift
+import closeout_stats as stats
+import closeout_masks as masks
+import p01_group as group
+import randomise_group as rg
+import closeout_p3 as p3
+import closeout_release as release
+
+
+def sample(k=3, n=32):
+    rng = np.random.default_rng(12)
+    tasks = {}
+    for task in group.TASKS:
+        visits = []
+        for i in range(n):
+            v = rng.normal(25, 18, size=(2, 1)) + rng.normal(0, 2, size=(2, k))
+            v[:, 2] -= 4 + i / n
+            r = {key: dict(coverage=1., **{m: (v * .9 if key == "cortex" else v).tolist()
+                                           for m in data.METRICS}) for key in data.REGIONS}
+            temp = {f"P{j}": {"task_joint_r2": .04, "wm_conditional": -.1, "csf_conditional": .06}
+                    for j in range(1, k)}
+            visits.append(dict(subject=f"unit{i}", session="ses-01", age=19+i, sex="MF"[i%2],
+                               fixed=True, fd=rng.random(), era="AB"[i%3 == 0], members=[f"{task}-{i}-1",
+                               f"{task}-{i}-2"], regions=r, l1=[r, r], temporal=[temp, temp]))
+        tasks[task] = visits
+    return tasks
+
+
+def small(monkeypatch):
+    monkeypatch.setattr(group, "BOOTSTRAPS", 300)
+    monkeypatch.setattr(group, "sign_p", lambda d, rng: .02)
+    monkeypatch.setattr(stats, "BOOT", 100)
+
+
+def test_summaries(monkeypatch):
+    small(monkeypatch)
+    original, four = sample(), sample(4, 24)
+    counts = dict(eligible=192, ineligible=9)
+    a = stats.summarize("original", original, original, counts)
+    b = stats.summarize("four", four, original, counts)
+    assert len(a["effects"]) == 9 and len(b["effects"]) == 18
+    assert len(b["cross_task"]) == 18
+    assert all(r["n"] == 24 for r in b["cross_task"])
+    assert all(r["holm_p3"] == .18 for r in b["effects"] if r["contrast"].startswith("P3-"))
+    assert all(r["holm_family"] == .36 for r in b["effects"])
+    assert {r["holm_family"] for r in a["effects"]} == {.06, .12}
+    assert b["coverage"][0]["missing_sets"] == 8
+    assert len([r for r in a["age"] if r["model"] == "adjusted" and r.get("slope")]) == 9
+    assert {r["grid_year"] % 2 for r in b["curves"]} == {0}
+    b["effects"][0]["change"] += 10
+    with pytest.raises(ValueError):
+        stats.review(b)
+
+
+def test_no_visit_leakage(monkeypatch):
+    small(monkeypatch)
+    entries = sample()
+    visits = entries["trust"]
+    for v in visits[:10]:
+        v.update(session="ses-02", age=None)
+    x = stats.summarize("original", entries, entries, dict(eligible=100, ineligible=4))
+    assert all(r["n"] == 22 for r in x["cross_task"] if r["other"] == "trust")
+    assert all(r["n"] == 22 for r in x["age"] if r["measure"] == "trust")
+    assert all(r["n"] == 32 for r in x["stability"])
+
+
+def test_additive_and_proportional():
+    x = np.arange(-8, 9, dtype=float)
+    r, centered, residual = shift.spatial(x, x-5)
+    assert np.allclose(centered, 0) and np.allclose(residual, 0) and r["shift_share"] == 1
+    r, centered, residual = shift.spatial(x, x*.7)
+    assert r["proportional_slope"] == pytest.approx(.7) and r["rms_proportional"] < 1e-10
+    assert r["rms_additive"] > 0 and np.allclose(residual, 0)
+    s = shift.signed(x, x, x*.7, "same")
+    assert s[0]["change"] < 0 < s[1]["change"]
+    assert s[0]["closer_zero"] == s[1]["closer_zero"] == 1
+    r, _, _ = shift.spatial(x, x*x)
+    assert r["rms_affine"] > 1
+
+
+def test_t_and_negative_control():
+    rng = np.random.default_rng(13)
+    d = rng.normal(-2, 2, size=(25, 120))
+    ref = d.mean(0)/d.std(0, ddof=1)*5
+    assert np.allclose(shift.compare_t(d, d, ref)[0], ref)
+    with pytest.raises(ValueError):
+        shift.compare_t(d, d, -ref)
+    with pytest.raises(ValueError):
+        shift.compare_t(d, d[::-1]*.5-1, ref)
+    assert shift.global_means(d, 1)["upper"] < 0
+
+
+def test_projection_with_common_ev():
+    rng = np.random.default_rng(111)
+    w, csf, reward = rng.normal(size=(3, 200))
+    x = np.column_stack((np.ones(len(w)), w))
+    a = data.residualize((w*6+reward)[:, None], x)
+    b = data.residualize((w*3+reward)[:, None], x)
+    assert data.correlations(a, b)[0, 0] == pytest.approx(1)
+    assert data.explained(a, b)[0] == pytest.approx(1)
+    assert data.explained(a, csf[:, None])[0] < .1
+
+
+def test_native_mask_audit(tmp_path):
+    import nibabel as nib
+    row = dict(task="trust", session="ses-01", run="1", fmriprep_version="25.2.5")
+    node = tmp_path / "bold_ses_01_task_trust_run_01_wf/confounds_wf/acc_msk_bin"
+    assert masks.matches(node, row)
+    assert not masks.matches(node, dict(row, run="2"))
+    assert masks.verified_masks(node, row) is None
+    labels = np.arange(3*3*3).reshape(3, 3, 3)
+    mask = labels == 11
+    a = masks.anatomy(nib.Nifti1Image(mask.astype("u1"), np.eye(4)),
+                      dict(wm=mask), dict(BG=labels, GM=mask*.3))
+    assert a["wm_nacc_overlap"] == 1 and a["wm_nacc_distance_mm"] == 0
+    assert a["wm_gm_fraction"] == pytest.approx(.3)
+
+
+def test_private_stacks(tmp_path, monkeypatch):
+    monkeypatch.setattr(group, "GRID", (4, 3, 2))
+    grid = group.GRID
+    who = [(str(i), "s", "L2", {}) for i in range(19)]
+    rng = np.random.default_rng(8)
+    d = rng.normal(0, 3, (len(who), 3, *grid)).astype("f4")
+    d[:, 2] -= 1.
+    task = "trust"
+    rg.prepare(tmp_path, task, who, lambda item: (d[int(item[0])], np.ones(grid, bool)), 2)
+    for pair, (a, b) in data.OLD.items():
+        out = tmp_path / "results" / f"{task}_{pair}"
+        out.mkdir(parents=True)
+        group.save_image(out / "t.nii.gz", shift.paired_t(d[:, a]-d[:, b]))
+    audit = shift.Audit(tmp_path, task, who)
+    for item, values in zip(who, d):
+        audit.begin(item[0])
+        mask = np.ones(grid, bool)
+        audit.visit(item, values, mask, [(values[[0, 2]], mask)]*2)
+        audit.person(values.astype(float), mask.astype(int))
+    audit.finish(tmp_path, d.astype(float).mean(0), mask*len(who))
+    assert np.allclose(data.image(tmp_path / "weighting.nii.gz"), 0)
+    assert abs(data.image(tmp_path / "centered.nii.gz").mean()) < 1e-6
+    assert len(c.read(tmp_path/"diagnostics.json")["reconstruction"]) == 3
+    audit.index = 0
+    with pytest.raises(ValueError):
+        audit.begin("wrong")
+    audit.begin("0")
+    audit.sessions = [["s", "L2"]]
+    with pytest.raises(ValueError):
+        audit.person(d[0, ::-1], mask.astype(int))
+
+
+def test_launch_state_separates_pressure_verification_and_completion(tmp_path):
+    work = tmp_path / "work"
+    folder = work / ("f"*16)
+    c.write(folder / "progress.json", dict(ready=dict(other=4), active={}, memory_stall_percent=20))
+    assert "inactive" in p3.phase(folder)[0] and "RAM pressure" in p3.phase(folder)[0]
+    with c.lock(work/"project.lock"):
+        assert "live" in p3.phase(folder)[0]
+        c.write(folder/"progress.json", dict(ready={},active={}))
+        assert "verifying" in p3.phase(folder)[0]
+    c.write(folder/"latest-handoff.json",dict(complete=True))
+    c.write(folder/"latest.json",dict(stage="p3", result="passed"))
+    assert p3.phase(folder)[0] == "handoff complete"
+
+
+def test_closed_release_gate():
+    assert release.cell("diagnostic","wm_conditional","temporal") == "wm_conditional"
+    for field,value in (("diagnostic","participant"), ("measure","not-a-task"), ("contrast","id"),
+                        ("n",-1), ("p",1.2), ("change",float("nan"))):
+        with pytest.raises(ValueError):
+            release.cell(field,value,"temporal")
+    with pytest.raises(ValueError):
+        release.names("private")
+    with pytest.raises(ValueError):
+        release.png(b"private participant graphic")
+    with pytest.raises(ValueError):
+        release.validate(dict(subject=[]), "p2-spatial")
+
+
+def test_weighting_and_registered_geometry():
+    from closeout_stats import measurement
+    run = lambda x: dict(nacc=dict(cope=[[x,x+1],[x+2,x+3]]))
+    entry = dict(regions=run(20),l1=[run(1),run(7)])
+    assert measurement(entry).tolist() == [21,22]
+    assert measurement(entry,level="l1_equal").tolist() == [5,6]
+    entry["l1"][0] = {}
+    assert measurement(entry,level="l1_equal") is None

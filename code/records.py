@@ -79,11 +79,18 @@ def inspect_file(name, content):
 
 
 def check():
+    import closeout_release
     names = git("ls-files", "-z").split("\0")
     nacc = {}
+    releases = {}
     for name in filter(None, names):
         if git("ls-files", "-s", "--", name).startswith("120000"):
             raise ValueError("Symlinks may not be staged")
+        if name.split("/")[:1] == ["reports"] and name.split("/")[1] in closeout_release.MODES:
+            _, mode, part = name.split("/", 2)
+            releases.setdefault(mode, {})[part] = subprocess.check_output(
+                ["git", "-C", str(WORK.parent), "show", ":" + name])
+            continue
         # git() trims text. Verify every byte of each group release.
         if name in REVIEWED_REPORTS or name in nacc_release.PATHS:
             content = subprocess.check_output(["git", "-C", str(WORK.parent), "show",
@@ -96,6 +103,8 @@ def check():
             inspect_file(name, content)
     if nacc:
         nacc_release.validate_files(nacc)
+    for mode, files in releases.items():
+        closeout_release.check(mode, files)
     print("Checked tracked and staged blobs, including all aggregate records.")
 
 
