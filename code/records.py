@@ -11,6 +11,7 @@ import tempfile
 from pathlib import Path
 
 from common import WORK, TASKS, MEASURES, PIPES, current, digest, encode, git, read, write
+import nacc_release
 
 STAGES = {"doctor", "preflight", "pilot", "full", "check", "smoothing", "l1", "l2", "tests",
           "p3_preflight", "p3_pilot", "p3"}
@@ -79,16 +80,22 @@ def inspect_file(name, content):
 
 def check():
     names = git("ls-files", "-z").split("\0")
+    nacc = {}
     for name in filter(None, names):
         if git("ls-files", "-s", "--", name).startswith("120000"):
             raise ValueError("Symlinks may not be staged")
-        # git() trims text. Verify every byte of each pinned report.
-        if name in REVIEWED_REPORTS:
+        # git() trims text. Verify every byte of each group release.
+        if name in REVIEWED_REPORTS or name in nacc_release.PATHS:
             content = subprocess.check_output(["git", "-C", str(WORK.parent), "show",
                                                ":" + name]).decode("utf-8")
         else:
             content = git("show", ":" + name)
-        inspect_file(name, content)
+        if name in nacc_release.PATHS:
+            nacc[name] = content
+        else:
+            inspect_file(name, content)
+    if nacc:
+        nacc_release.validate_files(nacc)
     print("Checked tracked and staged blobs, including all aggregate records.")
 
 

@@ -236,6 +236,8 @@ scratch/
 !docs/contrast-crosswalk.tsv
 !reports/randomise/comparisons.tsv
 !reports/randomise/clusters.tsv
+!reports/p2-nacc/effects.tsv
+!reports/p2-nacc/age.tsv
 *.csv
 *.out
 .DS_Store
