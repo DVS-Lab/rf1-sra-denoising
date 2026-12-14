@@ -1,0 +1,10 @@
+sample	measure	contrast	n	visits	search	nacc_left	nacc_right	largest	min_pair	min_nine	hits_pair	hits_nine
+original	combineddoors	P1-P0	338	365	53608	35	24	32556	0.0001	0.0009	1	1
+original	combineddoors	P2-P0	338	365	53608	35	24	51762	0.0001	0.0009	1	1
+original	combineddoors	P2-P1	338	365	53608	35	24	3214	0.0001	0.0009	9	3
+original	sharedreward	P1-P0	346	346	64561	35	31	205	0.009	0.081	8	0
+original	sharedreward	P2-P0	346	346	64561	35	31	37259	0.0001	0.0009	1	1
+original	sharedreward	P2-P1	346	346	64561	35	31	1270	0.0001	0.0009	3	2
+original	trust	P1-P0	342	342	64969	35	31	2071	0.0008	0.0072	3	2
+original	trust	P2-P0	342	342	64969	35	31	47555	0.0001	0.0009	2	1
+original	trust	P2-P1	342	342	64969	35	31	175	0.0043	0.0387	15	1

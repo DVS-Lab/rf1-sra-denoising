@@ -1,0 +1,6 @@
+sample	measure	n	visits	sets	runs	l2_visits	retained_sets	missing_sets	different_runs	extra_sets	eligible_runs	ineligible_runs	unavailable_l2
+original	combineddoors	338	365	365	730	365	365	0	0	0			
+original	sharedreward	346	346	346	661	315	346	0	0	0			
+original	trust	342	342	342	644	302	342	0	0	0			
+original	any	351	382	1053	2035	982	1053	0	0	0	2046	25	0
+original	all	326	326	978	1891	913	978	0	0	0			
