@@ -1,5 +1,9 @@
 # RF1-SRA reward activation
 
+For the completed Linux2 cohort, use the [P2 spatial audit and matched closeout](docs/closeout.md).
+It resumes the existing P3 supplement and preserves the nine original permutation analyses.
+Additional permutation testing is deferred.
+
 Produce matched participant-session reward estimates under four nuisance
 models. The production command discovers all four acquired tasks across
 visits, checks source decisions, prepares events and confounds, verifies or
