@@ -16,25 +16,39 @@ change, whether a negative response got more negative, or the mechanism.
 All new permutation testing is deferred. The launcher has no submission
 stage for it.
 
-## Run from home on Linux2
+## Finish the reports from home on Linux2
 
-Use the FSL-enabled shell for the original workflow. This fetches the package without
-changing HEAD in either checkout.
+The [P2 spatial report](../reports/p2-spatial/README.md) was published. The P3 handoff
+passed with 1,559 eligible runs and 812 matched visit–measure sets. Rendering
+the other two reports stopped when the renderer requested a mask used only by
+the spatial report. The analysis checkpoints are separate from those figures.
+
+Use the original FSL-enabled shell. This runs in the foreground without
+changing HEAD in either checkout. Keep the terminal open until the two
+reports are verified on GitHub.
 
 ```bash
 (
   set -eo pipefail
   base=/ZPOOL/data/projects/rf1-sra-denoising
-  rev=c8e89db9b2ee628c2c5477125b44050b43084315
+  rev=7a1b9cc518dce4efc301b8409efec4f1102653d0
   git -C "$base" fetch -q origin main
-  git -C "$base" show "$rev:docs/closeout.sh" | bash -s -- "$base" "$rev"
+  git -C "$base" show "$rev:docs/closeout.sh" | bash -s -- "$base" "$rev" --reports-only
 )
 ```
 
-The same block prints current status if active or resumes after interruption.
-The script also accepts `--status` after the revision for a read-only status check.
-Do not update the frozen checkouts in place. Use an independent checkout on the
-Mac to pull and open the published HTML.
+The report command locks the saved analysis from `c8e89db9b2ee`. It checks both
+handoffs, group maps, atlas, statistic checkpoints, permutation receipts and
+the published spatial report. Missing or inconsistent inputs stop publication.
+It has no path to FEAT, participant extraction, statistical estimation or new
+permutations. It publishes `reports/final/` first, then `reports/initial/`.
+Repeating the block reuses completed reports and verifies the remote files.
+Append `--status` after `--reports-only` for a read-only check.
+
+## Original analysis workflow
+
+The full analysis used the steps below. They are recorded for provenance.
+Keep `--reports-only` for recovery of the completed run.
 
 - `docs/closeout.sh` extracts code into ignored private work space and selects the original Python.
   The renderer checks that Python, FSL Python and the shell Python in order for existing
