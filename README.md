@@ -67,6 +67,9 @@ checkout in a browser to see the aggregate tables and nine group slices.
 The report is self-contained. Its exact content is pinned in the privacy check.
 The [age and P2 follow-up](docs/p01-followup.md) estimates age slopes
 of the P1 minus P0 change and displays matched P0, P1 and P2 group maps.
+The [P2 accumbens analysis](docs/p2-nacc.md) compares P2 with both P0
+and P1, tests age moderation and publishes the checked group tables
+and report when run with `--publish`.
 The separate [whole-brain randomise analysis](docs/randomise.md) tests
 each pair of these pipelines for each measure using two-sided cluster
 extent at t = 3.1 and reports correction across all nine comparisons.
