@@ -4,6 +4,11 @@ This separate group analysis starts from the completed original handoff.
 It tests P1 minus P0, P2 minus P0 and P2 minus P1 for each of Combined
 Doors, Shared Reward and Trust. It can run independently of P3.
 
+See the [completed aggregate results](../reports/randomise/README.md)
+for the nine comparisons, all 12 surviving clusters and their anatomical
+overlap. The published cluster table also includes the 31 clusters that
+passed only the within-comparison spatial correction.
+
 ## Launch on Linux2
 
 Paste this block from any FSL-enabled Bash shell. It uses the original

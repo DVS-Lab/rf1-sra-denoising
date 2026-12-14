@@ -234,6 +234,8 @@ scratch/
 *.dcm
 *.tsv
 !docs/contrast-crosswalk.tsv
+!reports/randomise/comparisons.tsv
+!reports/randomise/clusters.tsv
 *.csv
 *.out
 .DS_Store

@@ -26,10 +26,15 @@ COUNTS = {"discovered", "approved", "eligible", "participants", "visits", "failu
 COUNTS.update(f"{stage}_{name}_{p[:2]}" for stage, names in (("planned", TASKS),
               ("l1", TASKS), ("reward", MEASURES)) for name in names for p in PIPES)
 RECORD = re.compile(r"logs/records/aggregate-[0-9a-f]{16}\.json")
-# One reviewed, independently reproduced group HTML. This is not a general
-# exception for reports, handoffs, base64 data or other HTML files.
+# Reviewed group releases only. A new file or a single changed byte fails closed.
 GROUP_REPORT = "reports/p01-group.html"
 GROUP_SHA256 = "0f8332ed9637d3749e74ab2950a3456b2de96f496a14802f78ddf34a4386894a"
+REVIEWED_REPORTS = {
+    GROUP_REPORT: GROUP_SHA256,
+    "reports/randomise/README.md": "1db9bc54846d4abda5a6250c2b11a96d95f4566a6087a600710b85d017af1321",
+    "reports/randomise/comparisons.tsv": "c340134933dd40466a243fa49eae4d3603366a5479dfa9920af0133b07de1089",
+    "reports/randomise/clusters.tsv": "779f7a345f98bbc3cef895928c200144b31e1faa339fd63b51f31db2bb362648",
+}
 PRIVATE = re.compile(r"(?i)\b(?:sub-|Smith-SRA-)[0-9]{3,}|/User[s]/[^/\s]+/|"
                      r"(?<![\w.])1[0-9]{4}(?![\w.])|(?<!\d)20\d\d[-/]\d\d[-/]\d\d|"
                      r"(?i:github_pat_|ghp_)[a-zA-Z0-9_]{15,}")
@@ -57,8 +62,8 @@ def save(folder, revision, stage, result, counts):
 
 
 def inspect_file(name, content):
-    if name == GROUP_REPORT:
-        if hashlib.sha256(content.encode("utf-8")).hexdigest() != GROUP_SHA256:
+    if name in REVIEWED_REPORTS:
+        if hashlib.sha256(content.encode("utf-8")).hexdigest() != REVIEWED_REPORTS[name]:
             raise ValueError("Unexpected group report content")
     elif RECORD.fullmatch(name):
         data = json.loads(content)
@@ -77,8 +82,8 @@ def check():
     for name in filter(None, names):
         if git("ls-files", "-s", "--", name).startswith("120000"):
             raise ValueError("Symlinks may not be staged")
-        # git() trims text. Verify every byte of the one pinned HTML file.
-        if name == GROUP_REPORT:
+        # git() trims text. Verify every byte of each pinned report.
+        if name in REVIEWED_REPORTS:
             content = subprocess.check_output(["git", "-C", str(WORK.parent), "show",
                                                ":" + name]).decode("utf-8")
         else:
