@@ -31,6 +31,42 @@ A lock inherited by the FSL processes prevents duplicate launches with
 the same settings. Keep the plan, analysis revision and FSL environment
 fixed for resumption. A changed configuration gets a separate directory.
 
+## Check and collect on Linux2
+
+Use this separate command to check completion without submitting work.
+It inspects runs for the original checkout's current plan. A saved count
+of 54 batches can precede the final combination and validation.
+
+```bash
+(
+  set -eo pipefail
+  umask 077
+  base=/ZPOOL/data/projects/rf1-sra-denoising
+  source "$base/code/project_config.sh"
+  git -C "$base" fetch -q origin main
+  git -C "$base" show df19701e13dd:docs/collect_randomise.py | "$DEN_PYTHON" -B - "$base"
+)
+```
+
+For an unfinished run it reports lock status, saved batch count and the
+last queue sample. For a completed run it checks the launch settings,
+final receipt, table checksums and map fingerprints. It independently
+recomputes each cluster probability from the saved maximum extents,
+then compares the cluster counts and minimum p values with the summary.
+
+The terminal shows all nine tests and up to 60 clusters passing the
+two-sided spatial correction. `NAcc_L/R` counts searched voxels per side.
+`bestOverlapP_pair` is the smallest whole-brain pair-corrected p among
+clusters touching either accumbens. `none` means no cluster touched the
+searched accumbens voxels. A dash indicates unavailable atlas annotations.
+These columns describe overlap and do not test the ROI independently.
+
+The private `work/randomise-p012-*-group.zip` contains both aggregate
+tables, filtered tables for each correction level, the 54 group images
+and nine maximum-extent series. A repeat collection refreshes this ZIP.
+Participant stacks, subject order, logs and intermediate jobs remain
+outside the archive. The collector does not publish or upload anything.
+
 ## Design and mask
 
 - Follow the [matched three-pipeline analysis](p01-followup.md). Require
